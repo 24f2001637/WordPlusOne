@@ -702,9 +702,7 @@ function App() {
         {g.starter === v.me ? "You go first" : "Your opponent goes first"}
       </span>
       <small>
-        {v.ai
-          ? "Lex · AI referee" + (v.aiProvider ? " · " + v.aiProvider : "")
-          : "Players judge challenges"}
+        {v.ai ? "Lex · AI referee" : "Players judge challenges"}
       </small>
     </div>
   );
@@ -1423,7 +1421,7 @@ function Match({
           !card.failed &&
           (phase === "decision" || turn) && (
             <button onClick={() => move("requestHindi")}>
-              Translate to Hindi with Gemini
+              Translate to Hindi
             </button>
           )}
       </div>
@@ -2092,8 +2090,7 @@ function Match({
                   {v.ai && (
                     <small className="stakes">
                       A synonym or a clear explanation in English, Hindi or
-                      Hinglish counts. Lex judges your answer
-                      {v.aiProvider ? " with " + v.aiProvider : ""}. Your
+                      Hinglish counts. Lex judges your answer. Your
                       opponent won't see your answer. Leave out personal
                       details.
                     </small>
