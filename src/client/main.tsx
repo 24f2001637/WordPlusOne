@@ -1,0 +1,2110 @@
+import React, { useState, useEffect, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import { io } from "socket.io-client";
+import {
+  Trophy,
+  Check,
+  Plus,
+  Ticket,
+  LockKeyhole,
+  BookOpen,
+  Hourglass,
+  History,
+  Settings,
+  Timer,
+  X,
+  Copy,
+  ArrowRight,
+  Undo2,
+  Crown,
+  RotateCcw,
+  House,
+  ChevronLeft,
+  ChevronRight,
+  Sparkles,
+} from "lucide-react";
+import "@fontsource/nunito/latin-800.css";
+import "@fontsource/nunito/latin-900.css";
+import "@fontsource/lilita-one/latin-400.css";
+import "./style.css";
+import {
+  feedback,
+  unlockSound,
+  Preferences,
+  Pronounce,
+  Celebration,
+} from "./Feedback";
+import { Animal, Art, Valley } from "./Art";
+import {
+  line,
+  languages,
+  opening,
+  minimum,
+  type Game,
+  type Sense,
+} from "../shared/rules";
+const title = (document.title = import.meta.env.VITE_TITLE?.trim() || "Word+1");
+const hasBonusTile = title.endsWith("+1");
+const query = new URLSearchParams(location.search);
+let invite = (query.get("match") || query.get("room") || "")
+  .trim()
+  .toUpperCase();
+const socket = io({
+  autoConnect: false,
+  auth: { bundle: new URL(import.meta.url).pathname },
+});
+// A window opened from a match can inherit a snapshot of its opener's session.
+if (
+  window.opener &&
+  performance.getEntriesByType("navigation")[0] &&
+  (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming)
+    .type === "navigate" &&
+  invite
+) {
+  sessionStorage.removeItem("seat");
+  sessionStorage.removeItem("draft");
+}
+type Card = {
+  word: string;
+  senses: Sense[];
+  loading: boolean;
+  failed: boolean;
+  requestHindi?: boolean;
+};
+type View = {
+  endAvailableAt: number;
+  ai?: boolean;
+  aiProvider?: string;
+  g: Game;
+  rev: number;
+  me: number;
+  names: string[];
+  lang: string;
+  code: string;
+  online: boolean[];
+  now: number;
+  card?: Card;
+  recap?: Card[];
+  offset: number;
+};
+const sign = (n: number) => (n >= 0 ? "+" + n : n);
+// Returning home during play must not discard the only copy of the seat token.
+const savedPrefix = "return-to-";
+function stepAway(v: View) {
+  if (!sessionStorage.seat) return;
+  sessionStorage.setItem(
+    savedPrefix + v.code,
+    JSON.stringify({
+      seat: sessionStorage.seat,
+      draft: sessionStorage.draft,
+      opponent: v.names[1 - v.me],
+    }),
+  );
+  home();
+}
+function rejoin(key: string) {
+  const saved = JSON.parse(sessionStorage.getItem(key)!);
+  sessionStorage.seat = saved.seat;
+  if (saved.draft) sessionStorage.draft = saved.draft;
+  else sessionStorage.removeItem("draft");
+  location.replace("/");
+}
+function ClockNotice({ v }: { v: View }) {
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    const id = setInterval(() => tick(Date.now()), 250);
+    return () => clearInterval(id);
+  }, []);
+  if (!v.g.deadline || v.me !== v.g.active) return null;
+  const left = Math.max(0, Math.ceil((v.g.deadline - v.offset - now) / 1000));
+  return (
+    <div className={"clockNotice" + (left <= 5 ? " warn" : "")}>
+      <Timer /> Your turn · {left}s left
+    </div>
+  );
+}
+function home() {
+  sessionStorage.removeItem("seat");
+  sessionStorage.removeItem("draft");
+  location.replace("/");
+}
+function Modal({
+  children,
+  close,
+}: {
+  children: React.ReactNode;
+  close?: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      onCancel={(e) => {
+        e.preventDefault();
+        close?.();
+      }}
+    >
+      {close && (
+        <button className="close" aria-label="Close" onClick={close}>
+          <X />
+        </button>
+      )}
+      {children}
+    </dialog>
+  );
+}
+function WordBadge({
+  word,
+  player,
+  pending = true,
+}: {
+  word: string;
+  player: number;
+  pending?: boolean;
+}) {
+  return (
+    <h1 className="strip wordBadge">
+      {word}{" "}
+      <b className={"p" + player}>
+        {pending ? "Worth " : "+"}
+        {word.length}
+      </b>
+    </h1>
+  );
+}
+function describePlay(outcome: string) {
+  return (
+    (
+      {
+        opened: "Opening word",
+        accepted: "Accepted",
+        correct: "Word defended · Challenge failed",
+        incorrect: "Defense failed · Challenge upheld",
+        uncertain: "No ruling · No points",
+        unavailable: "Review unavailable · No points",
+        pass: "Passed",
+        timeout: "Time ran out · timeout",
+      } as Record<string, string>
+    )[outcome] ?? outcome.replace(/^placed /, "Placed ")
+  );
+}
+function verdictLabel(outcome: string) {
+  if (outcome === "correct") return "Correct";
+  if (outcome === "incorrect") return "Incorrect";
+  if (outcome === "uncertain") return "Couldn’t judge · 0 points";
+  return "Review failed · 0 points";
+}
+function correction(h: Game["history"][number]) {
+  if (!h.ai || h.outcome !== "incorrect") return null;
+  if (h.reason === "repeated")
+    return "Repeating " + h.word + " does not explain what it means.";
+  if (h.reason === "example_only")
+    return "The sentence used " + h.word + " without showing what it means.";
+  if (h.reason === "related")
+    return (
+      "The answer named something related to " +
+      h.word +
+      " without defining it."
+    );
+  if (h.reason === "too_general")
+    return (
+      "The answer was too broad to distinguish " +
+      h.word +
+      " from similar words."
+    );
+  return "The answer did not describe a meaning of " + h.word + ".";
+}
+function Summary({ g }: { g: Game }) {
+  const words = g.history.filter((h) => h.word);
+  const count = (outcome: string) =>
+    words.filter((h) => h.outcome === outcome).length;
+  return (
+    <div className="summary">
+      {words.length} submitted · {words.filter((h) => h.delta[h.p] > 0).length}{" "}
+      scored
+      <br />
+      {count("correct")} defended · {count("incorrect")}{" "}
+      {count("incorrect") === 1 ? "failed defense" : "failed defenses"}
+      {count("uncertain") + count("unavailable") > 0 &&
+        " · " + (count("uncertain") + count("unavailable")) + " unrated"}
+    </div>
+  );
+}
+function HistoryList({ g, names }: { g: Game; names: string[] }) {
+  return (
+    <div className="historyList">
+      <div className="historyTitle">
+        Score {g.scores.join(" – ")} · Changes per turn
+        <br />
+        {g.history.length} {g.history.length === 1 ? "turn" : "turns"} ·{" "}
+        {g.used.length} {g.used.length === 1 ? "word" : "words"} used
+      </div>
+      <div className="used">
+        {g.used.length
+          ? g.used.map((w) => <b key={w}>{w}</b>)
+          : "No words used yet"}
+      </div>
+      {g.history
+        .slice()
+        .reverse()
+        .map((entry, i) => {
+          const { p, word, outcome, delta, ai } = entry;
+          return (
+            <section key={i}>
+              <Animal fox={!!p} />
+              <div>
+                <small>
+                  Turn {g.history.length - i} · {names[p]}
+                </small>
+                <div>
+                  {word && <strong>{word} · </strong>}
+                  {describePlay(outcome)}
+                  {ai && <small>Lex · {verdictLabel(outcome)}</small>}
+                  {correction(entry) && (
+                    <small className="correction">{correction(entry)}</small>
+                  )}
+                </div>
+              </div>
+              <div className="changes">
+                {delta.map((d, j) => (
+                  <span key={j} title={names[j]}>
+                    {names[j]}{" "}
+                    <b className={"p" + j}>{d === 0 ? "0" : sign(d)}</b>
+                  </span>
+                ))}
+              </div>
+            </section>
+          );
+        })}
+    </div>
+  );
+}
+function Meaning({ card, lang }: { card: Card; lang: string }) {
+  const entries = card.senses.map((s, i) => (
+    <section className="meaning" key={i}>
+      <b>
+        {s.pos} {s.sound && "/" + s.sound + "/"}
+      </b>
+      <p>
+        <strong>English</strong> {s.en}
+      </p>
+      {s.local && (
+        <p lang={lang}>
+          <strong>{languages[lang]}</strong> {s.local}
+        </p>
+      )}
+      {s.example && (
+        <p>
+          <strong>Example</strong> <i>{s.example}</i>
+        </p>
+      )}
+    </section>
+  ));
+  return (
+    <>
+      {entries[0]}
+      {entries.length > 1 && (
+        <details key={card.word}>
+          <summary>
+            {entries.length - 1} more{" "}
+            {entries.length === 2 ? "meaning" : "meanings"}
+          </summary>
+          {entries.slice(1)}
+        </details>
+      )}
+      {card.loading && <p role="status">Loading Hindi… English is ready.</p>}
+      {card.failed && (
+        <p role="status">
+          Hindi translation failed. The English definition is available.
+        </p>
+      )}
+    </>
+  );
+}
+function Practice() {
+  const [step, setStep] = useState(0);
+  return (
+    <div className="lesson practice">
+      <div aria-live="polite">
+        {
+          [
+            "Tap the empty square.",
+            "Choose T.",
+            "Tap A to start the word.",
+            "Tap T to finish.",
+            "AT is ready to score.",
+            "AT +2 · Nice work!",
+          ][step]
+        }
+      </div>
+      <div>
+        <button className="p0" disabled={step !== 2} onClick={() => setStep(3)}>
+          A
+        </button>
+        <button
+          aria-label={step < 2 ? "Empty square" : "End at T"}
+          className={step >= 2 ? "p1" : "empty"}
+          disabled={step !== 0 && step !== 3}
+          onClick={() => setStep(step === 0 ? 1 : 4)}
+        >
+          {step >= 2 ? "T" : "□"}
+        </button>
+      </div>
+      {step === 1 && (
+        <div className="keys">
+          <div>
+            {["R", "T", "Y"].map((k) => (
+              <button key={k} disabled={k !== "T"} onClick={() => setStep(2)}>
+                {k}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {step >= 4 && (
+        <button onClick={() => setStep(step === 4 ? 5 : 0)}>
+          {step === 4 ? "Play word" : "Practice AT again"}
+        </button>
+      )}
+    </div>
+  );
+}
+function Guide({ close, ai }: { close: () => void; ai?: boolean }) {
+  const [selection, select] = useState<number[]>([]);
+  const drag = useRef<number | undefined>(undefined);
+  const sample = "CART";
+  const word = selection.map((i) => sample[i]).join("");
+  const matched = word === "ART" || word === "CART";
+  function tap(i: number) {
+    select((old) =>
+      old.length === 1 && old[0] < i ? line(old[0], i, sample.length) : [i],
+    );
+  }
+  function point(e: React.PointerEvent) {
+    const i = Number(
+      (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement)?.dataset
+        .sample,
+    );
+    if (drag.current !== undefined && Number.isInteger(i) && i > drag.current)
+      select(line(drag.current, i, sample.length));
+  }
+  return (
+    <div className="guide">
+      <p>
+        Start with <b>A</b> or <b>I</b> for 1 point. Add one letter or claim an
+        unused word already on the board.
+      </p>
+      <div
+        className="wordChain"
+        role="img"
+        aria-label="Start with A. Add N to make AN, then C for CAN and S for SCAN."
+      >
+        {["A", "AN", "CAN", "SCAN"].map((word, index) => (
+          <React.Fragment key={word}>
+            {index > 0 && <ArrowRight />}
+            <span>
+              {[...word].map((letter, i) => (
+                <b
+                  key={i}
+                  className={i === (index === 1 ? 1 : 0) ? "p1" : "p0"}
+                >
+                  {letter}
+                </b>
+              ))}
+            </span>
+          </React.Fragment>
+        ))}
+      </div>
+      <Practice />
+      <div className="lesson">
+        <div
+          className="sample"
+          onPointerMove={point}
+          onPointerUp={(e) => {
+            point(e);
+            drag.current = undefined;
+          }}
+          onPointerCancel={() => (drag.current = undefined)}
+        >
+          {[...sample].map((letter, i) => (
+            <button
+              key={letter}
+              data-sample={i}
+              onPointerDown={(e) => {
+                drag.current = i;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                tap(i);
+              }}
+              onClick={(e) => {
+                if (!e.detail) tap(i);
+              }}
+              aria-pressed={selection.includes(i)}
+              className={"p" + (i % 2)}
+            >
+              {letter}
+            </button>
+          ))}
+        </div>
+        <div aria-live="polite">
+          {matched ? (
+            <>
+              <b>
+                {word} +{word.length}
+              </b>{" "}
+              · {word === "ART" ? "CART stays free." : "ART stays free."}
+            </>
+          ) : selection.length === 1 ? (
+            "Now tap the last letter."
+          ) : selection.length > 1 ? (
+            "Start at A and finish at T."
+          ) : (
+            "Try swiping from A to T to claim ART."
+          )}
+        </div>
+      </div>
+      <p>
+        <b>Read right or down.</b> Swipe or tap both ends. Only the selected
+        word scores. Each English base word can be used once. Use CAT instead of
+        CATS.
+      </p>
+      <p>
+        <b>Accept or challenge.</b> A successful word scores one point per
+        letter. Whoever loses the challenge loses a point. The letter stays and
+        the word is used.{" "}
+        {ai
+          ? "Lex judges your explanation after a challenge. Only your opponent sees the dictionary during word review. If Lex cannot decide, neither score changes."
+          : "The challenger judges the explanation."}
+      </p>
+      <p>
+        <b>Play for zero</b> by placing a letter alone or passing. A full board
+        or two passes in a row end play. Timeouts count as passes.
+      </p>
+      <small>Keyboard · Arrows move, Enter picks or submits, Esc clears.</small>
+      <button className="primary" onClick={close}>
+        Got it
+      </button>
+    </div>
+  );
+}
+function App() {
+  const [copied, setCopied] = useState("");
+  useEffect(() => {
+    if (!copied) return;
+    const id = setTimeout(() => setCopied(""), 2100);
+    return () => clearTimeout(id);
+  }, [copied]);
+  const [v, set] = useState<View>(),
+    [mode, modeSet] = useState(""),
+    [page, go] = useState(invite ? "Join match" : ""),
+    [modal, show] = useState(""),
+    [err, error] = useState(""),
+    [connected, online] = useState(false);
+  const [updateRequired, requireUpdate] = useState(false);
+  const [hasLex, setLex] = useState(false);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (connected) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), 1500);
+    return () => clearTimeout(timer);
+  }, [connected]);
+  const [lang, pref] = useState(localStorage.lang || "en"),
+    [name, rename] = useState(localStorage.player || ""),
+    [code, setCode] = useState(invite);
+  useEffect(() => {
+    let offset: number | undefined;
+    let retrySeat: ReturnType<typeof setTimeout> | undefined;
+    let retries = 0;
+    function sync() {
+      if (!socket.connected) return;
+      const sent = Date.now();
+      socket
+        .timeout(3000)
+        .emit("clock", (err: Error | null, serverNow: number) => {
+          if (err || !Number.isFinite(serverNow)) return;
+          offset = serverNow - (sent + Date.now()) / 2;
+          set((old) => (old ? { ...old, offset: offset! } : old));
+        });
+    }
+    const interval = setInterval(sync, 15000);
+    socket.on("cancelled", () => {
+      sessionStorage.cancelled = "Your opponent cancelled the match.";
+      home();
+    });
+    socket.on("connect", () => {
+      offset = undefined;
+      sync();
+      online(true);
+      error(sessionStorage.cancelled || "");
+      sessionStorage.removeItem("cancelled");
+      const seat = sessionStorage.seat && JSON.parse(sessionStorage.seat);
+      if (seat && (!invite || invite === seat.code)) {
+        online(false);
+        socket.emit("enter", seat);
+      }
+    });
+    socket
+      .on("disconnect", () => online(false))
+      .on("problem", (message: string) => {
+        if (message.startsWith("Update available")) {
+          requireUpdate(true);
+          online(false);
+          return;
+        }
+        if (message === "This seat is open in another tab.") {
+          if (retries++ < 2) {
+            retrySeat = setTimeout(() => {
+              if (socket.connected && sessionStorage.seat)
+                socket.emit("enter", JSON.parse(sessionStorage.seat));
+            }, 500);
+            return;
+          }
+          set(undefined);
+          online(true);
+          error(message);
+          return;
+        }
+        // Earlier servers may still be hosting a match from an old invite.
+        message = message.replace(/^Room /, "Match ");
+        if (
+          message === "Match expired or server restarted" ||
+          message === "Seat expired"
+        ) {
+          if (sessionStorage.seat)
+            sessionStorage.removeItem(
+              savedPrefix + JSON.parse(sessionStorage.seat).code,
+            );
+          sessionStorage.removeItem("seat");
+          sessionStorage.removeItem("draft");
+          set(undefined);
+          show("");
+          online(true);
+          message =
+            "This match is no longer available. Start a new match to play again.";
+        }
+        error(message);
+      })
+      .on("mode", modeSet)
+      .on("refereeEnabled", setLex);
+    socket.on("seat", (s) => {
+      clearTimeout(retrySeat);
+      retries = 0;
+      sessionStorage.removeItem(savedPrefix + s.code);
+      sessionStorage.seat = JSON.stringify(s);
+      if (invite) {
+        invite = "";
+        history.replaceState(null, "", "/");
+      }
+    });
+    socket.on("state", (s: View) => {
+      online(true);
+      set({ ...s, offset: offset ?? s.now - Date.now() });
+    });
+    socket.connect();
+    return () => {
+      clearInterval(interval);
+      clearTimeout(retrySeat);
+      socket.removeAllListeners();
+      socket.disconnect();
+    };
+  }, []);
+  useEffect(() => {
+    error("");
+  }, [v?.code, v?.g.history.length, v?.g.round]);
+  const previous = useRef<View | undefined>(undefined);
+  const [reward, rewardSet] = useState(false);
+  useEffect(() => {
+    const old = previous.current;
+    previous.current = v;
+    if (!v || !old || v.g.history.length === old.g.history.length) return;
+    const gained = v.g.history.length > old.g.history.length;
+    rewardSet(gained);
+    feedback(
+      v.g.phase === "finished" && v.g.winner === v.me
+        ? "win"
+        : gained && v.g.history.at(-1)?.delta[v.me]! < 0
+          ? "error"
+          : gained && v.g.history.at(-1)?.delta[v.me]! > 0
+            ? "score"
+            : "turn",
+    );
+  }, [v]);
+  useEffect(() => {
+    if (err) feedback("error");
+  }, [err]);
+  const g = v?.g,
+    playing = v && g && g.phase !== "lobby";
+  useEffect(() => {
+    show("");
+  }, [g?.history.length, g?.phase]);
+  const move = (type: string, extra = {}) => {
+    if (socket.connected && connected) {
+      error("");
+      socket.emit("move", {
+        type,
+        ...extra,
+        id: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+        rev: v?.rev,
+      });
+    }
+  };
+  const prefs = (
+    <label>
+      Word meanings
+      <select
+        disabled={!!v}
+        value={v?.lang || lang}
+        onChange={(e) => pref((localStorage.lang = e.target.value))}
+      >
+        {Object.entries(languages).map(([k, l]) => (
+          <option key={k} value={k}>
+            {k === "en" ? l : "English + " + l}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const create = page === "New match";
+  function leaveLobby() {
+    socket
+      .timeout(4000)
+      .emit("leaveLobby", (err: Error | null, left: boolean) => {
+        if (!err && left) home();
+        else if (err) error("Couldn’t confirm leaving. Check your connection.");
+      });
+  }
+  const settings = v && g && (
+    <div className="matchDetails">
+      <div>
+        <b>
+          {g.n} × {g.n}
+        </b>
+        <b>
+          <Timer />
+          {g.seconds ? g.seconds + "s per turn" : "No timer"}
+        </b>
+      </div>
+      <span>
+        {g.starter === v.me ? "You go first" : "Your opponent goes first"}
+      </span>
+      <small>
+        {v.ai
+          ? "Lex · AI referee" + (v.aiProvider ? " · " + v.aiProvider : "")
+          : "Players judge challenges"}
+      </small>
+    </div>
+  );
+  if (updateRequired)
+    return (
+      <main>
+        <h1>Update available</h1>
+        <p>Reload this tab to use the same version as your opponent.</p>
+        <button className="primary" onClick={() => location.reload()}>
+          Reload game
+        </button>
+      </main>
+    );
+  const link =
+    location.origin +
+    "/?match=" +
+    v?.code +
+    "&game=" +
+    encodeURIComponent(title);
+  return (
+    <main
+      onPointerDownCapture={unlockSound}
+      onKeyDownCapture={unlockSound}
+      className={playing ? "playing" : "landing"}
+    >
+      <Valley />
+      <header>
+        <strong className="title" aria-label={title}>
+          {hasBonusTile ? (
+            <>
+              {title.slice(0, -2)}
+              <i className="bonusTile">{title.slice(-2)}</i>
+            </>
+          ) : (
+            <>
+              <i aria-hidden="true" className="letterMark">
+                {title[0]}
+              </i>
+              {title}
+            </>
+          )}
+        </strong>
+        {playing ? (
+          <small className="turnNumber">
+            {g.phase === "finished"
+              ? "Final"
+              : "Turn " + (g.history.length + 1)}
+          </small>
+        ) : null}
+        <button
+          title="How to play"
+          aria-label="How to play"
+          onClick={() => show("How to play")}
+        >
+          <BookOpen />
+          {!playing && <span>How to play</span>}
+        </button>
+        {playing && (
+          <button aria-label="History" onClick={() => show("History")}>
+            <History />
+            <span>History</span>
+          </button>
+        )}
+        <button aria-label="Settings" onClick={() => show("Settings")}>
+          <Settings />
+          <span>Settings</span>
+        </button>
+      </header>
+      {!connected && (v || slow) && (
+        <div role="status" className="connection">
+          {v
+            ? "Reconnecting… " + v.code
+            : sessionStorage.seat
+              ? "Restoring match…"
+              : "Connecting…"}
+          <button onClick={() => socket.connect()}>
+            {v ? "Resume" : "Retry"}
+          </button>
+        </div>
+      )}
+      {err && !playing && (
+        <div role="alert">
+          {err}{" "}
+          {sessionStorage.seat && !v && (
+            <button onClick={home}>Return home</button>
+          )}
+        </div>
+      )}
+      {playing ? (
+        <Match
+          key={[v.code, g.round, g.history.length].join("-")}
+          v={v}
+          connected={connected}
+          reward={reward}
+          clearError={() => error("")}
+          move={move}
+          show={show}
+          modal={modal}
+          err={err}
+        />
+      ) : (
+        <div className={page || v ? "welcome setup" : "welcome homeScreen"}>
+          <Art />
+          <article key={v?.code || page}>
+            {v && g ? (
+              <>
+                <h1 className="codeHeading">
+                  Match code
+                  <button
+                    aria-label="Copy match code"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(v.code);
+                        setCopied("code");
+                      } catch {
+                        show("Invite link");
+                      }
+                    }}
+                  >
+                    <code>{v.code}</code>
+                    {copied === "code" ? <Check /> : <Copy />}
+                  </button>
+                </h1>
+                {[0, 1].map((p) => (
+                  <section key={p} className={"seat seat" + p}>
+                    <Animal fox={!!p} />
+                    <span>
+                      {v.names[p] || "Waiting for an opponent…"}
+                      {v.me === p && " (You)"}
+                    </span>
+                    {v.names[p] && (
+                      <small>{v.online[p] ? "Ready" : "Offline"}</small>
+                    )}
+                    {v.online[p] && <Check />}
+                  </section>
+                ))}
+                {settings}
+                <button
+                  className="inviteAction"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(link);
+                      setCopied("invite");
+                    } catch {
+                      show("Invite link");
+                    }
+                  }}
+                >
+                  {copied === "invite" ? (
+                    <>
+                      <Check /> Invite copied!
+                    </>
+                  ) : (
+                    <>
+                      <Copy /> Copy invite link
+                    </>
+                  )}
+                </button>
+                {v.me === 0 ? (
+                  <button
+                    className="primary"
+                    disabled={!v.online[1]}
+                    onClick={() => move("start")}
+                  >
+                    Start match
+                  </button>
+                ) : (
+                  <p>
+                    {v.online[0]
+                      ? `Waiting for ${v.names[0]} to start the match…`
+                      : `Waiting for ${v.names[0]} to reconnect…`}
+                  </p>
+                )}
+                <button onClick={leaveLobby}>Leave match</button>
+              </>
+            ) : page ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  error("");
+                  localStorage.player = name;
+                  const f = new FormData(e.currentTarget);
+                  socket.emit("enter", {
+                    create,
+                    name,
+                    code,
+                    lang,
+                    n: Number(f.get("n")),
+                    seconds: Number(f.get("seconds")),
+                    starter: Number(f.get("starter")),
+                  });
+                }}
+              >
+                <h1>{page}</h1>
+                <p className="subtitle">
+                  {create
+                    ? "Share a link with a friend. Try 5 × 5 on phones."
+                    : code.length === 6
+                      ? "Choose a name to join the match."
+                      : "Enter your friend’s six-character code."}
+                </p>
+                <label>
+                  Your name
+                  <input
+                    required
+                    maxLength={16}
+                    value={name}
+                    placeholder="Your nickname"
+                    autoComplete="nickname"
+                    onChange={(e) => rename(e.target.value)}
+                  />
+                </label>
+                {create ? (
+                  <>
+                    <label>
+                      Board
+                      <select name="n" defaultValue="5">
+                        {[10, 7, 5].map((n) => (
+                          <option key={n} value={n}>
+                            {n} × {n}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Turn timer
+                      <select name="seconds" defaultValue="60">
+                        <option value="30">30 seconds</option>
+                        <option value="60">60 seconds</option>
+                        <option value="0">Unlimited</option>
+                      </select>
+                    </label>
+                    <label>
+                      Who goes first?
+                      <select name="starter">
+                        <option value="0">You</option>
+                        <option value="1">Opponent</option>
+                        <option value="2">Coin toss</option>
+                      </select>
+                    </label>
+                  </>
+                ) : (
+                  <label>
+                    Match code
+                    <input
+                      required
+                      maxLength={6}
+                      placeholder="ABC123"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      value={code}
+                      onChange={(e) =>
+                        setCode(e.target.value.trim().toUpperCase())
+                      }
+                    />
+                  </label>
+                )}
+                {prefs}
+                <button className="primary" disabled={!connected}>
+                  {create ? "Create match" : "Join match"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    go("");
+                    invite = "";
+                    history.replaceState(null, "", "/");
+                    error("");
+                  }}
+                >
+                  Back
+                </button>
+              </form>
+            ) : (
+              <>
+                <h1>
+                  Add a letter.
+                  <br />
+                  <em>
+                    Go one better.
+                    <svg aria-hidden="true" viewBox="0 0 320 22">
+                      <path
+                        fill="#ff9326"
+                        d="M2 16C72 -3 232 -3 309 9Q328 15 310 17Q173 6 9 22Q-3 23 2 16Z"
+                      />
+                    </svg>
+                  </em>
+                </h1>
+                <p>
+                  Play with a friend. Start with A or I.
+                  <br />
+                  Take turns adding <b>one letter.</b>
+                </p>
+                {Object.keys(sessionStorage)
+                  .filter((key) => key.startsWith(savedPrefix))
+                  .map((key) => (
+                    <button
+                      key={key}
+                      className="resumeMatch"
+                      onClick={() => rejoin(key)}
+                    >
+                      Resume vs{" "}
+                      {JSON.parse(sessionStorage.getItem(key)!).opponent}{" "}
+                      <ArrowRight />
+                    </button>
+                  ))}
+                <button className="primary" onClick={() => go("New match")}>
+                  <Plus /> New match
+                </button>
+                <button
+                  className="primary orange"
+                  onClick={() => go("Join match")}
+                >
+                  <Ticket /> Join match
+                </button>
+              </>
+            )}
+          </article>
+        </div>
+      )}
+      {modal && (
+        <Modal close={() => show("")}>
+          {v && !!g?.deadline && <ClockNotice v={v} />}
+          <h2 className="dialogTitle">
+            {modal === "History" ? (
+              <History />
+            ) : modal === "Settings" ? (
+              <Settings />
+            ) : modal === "How to play" ? (
+              <BookOpen />
+            ) : null}
+            {modal}
+          </h2>
+          {modal === "Settings" ? (
+            <>
+              <small>{mode}</small>
+              {prefs}
+              <Preferences />
+              {settings}
+              <button onClick={() => show("How to play")}>How to play</button>
+              {v && (
+                <button
+                  onClick={() =>
+                    g?.phase === "lobby"
+                      ? leaveLobby()
+                      : g?.phase === "finished"
+                        ? home()
+                        : show("Step away?")
+                  }
+                >
+                  Leave match
+                </button>
+              )}
+            </>
+          ) : modal === "Players" && v ? (
+            <>
+              {v.names.map((n, p) => (
+                <p key={p} className="playerDetails">
+                  <Animal fox={!!p} />
+                  {n} {p === v.me ? "(You)" : ""} · {v.g.scores[p]} ·{" "}
+                  {v.online[p] ? "Online" : "Offline"}
+                </p>
+              ))}
+            </>
+          ) : modal === "Step away?" && v ? (
+            <>
+              <p>
+                Keep this tab open to resume. An invite link cannot restore your
+                seat.{" "}
+                {v.g.seconds
+                  ? "Timed turns keep running. During review your opponent can end the match after 30 seconds offline."
+                  : "Your opponent can end the match after 30 seconds offline."}
+              </p>
+              <button className="primary" onClick={() => show("")}>
+                Keep playing
+              </button>
+              <button onClick={() => stepAway(v)}>Step away</button>
+            </>
+          ) : modal === "How to play" ? (
+            <Guide ai={v?.ai ?? hasLex} close={() => show("")} />
+          ) : modal.startsWith("Invite") ? (
+            <p>
+              {title} · {link}
+            </p>
+          ) : (
+            v &&
+            g && (
+              <>
+                <HistoryList
+                  g={g}
+                  names={v.names.map((name, p) => (p === v.me ? "You" : name))}
+                />
+              </>
+            )
+          )}
+        </Modal>
+      )}
+    </main>
+  );
+}
+type Props = {
+  connected: boolean;
+  v: View;
+  move: (type: string, extra?: object) => void;
+  show: (s: string) => void;
+  modal: string;
+  err: string;
+  reward: boolean;
+  clearError: () => void;
+};
+function Match({
+  v,
+  connected,
+  move,
+  show,
+  modal,
+  err,
+  reward,
+  clearError,
+}: Props) {
+  const { g, me, card, lang } = v,
+    names = v.names.map((name, p) =>
+      p !== me && name.toLowerCase() === v.names[me].toLowerCase()
+        ? "Opponent"
+        : name,
+    ),
+    { board, n, phase, active, word } = g;
+  // Restore only local input for this exact seat, round and turn. No meanings are cached.
+  const draftKey = [v.code, me, g.round, g.history.length].join("/");
+  const [saved] = useState(() => {
+    try {
+      const draft = JSON.parse(sessionStorage.draft || "null");
+      if (draft?.key === draftKey && Array.isArray(draft.path)) return draft;
+    } catch {}
+    return {};
+  });
+  const [i, pick] = useState<number | undefined>(saved.i),
+    [l, type] = useState<string>(saved.l || ""),
+    [path, select] = useState<number[]>(saved.path || []),
+    [cursor, focus] = useState(saved.i ?? 0),
+    [confirm, ask] = useState(""),
+    [answer, write] = useState<string>(saved.answer || ""),
+    [seen, dismiss] = useState<boolean>(!!g.seconds || !!saved.seen),
+    [now, time] = useState(Date.now());
+  const [collapsed, collapse] = useState(false);
+  const [zoom, magnify] = useState(() => sessionStorage.boardZoom === "on");
+  const [rejected, reject] = useState("");
+  const [compact, setCompact] = useState(
+    matchMedia("(max-width: 840px)").matches,
+  );
+  useEffect(() => {
+    const media = matchMedia("(max-width: 840px)");
+    const resize = () => setCompact(media.matches);
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  const drag = useRef<number | undefined>(undefined);
+  const mine = me === active,
+    turn = phase === "turn" || phase === "outage",
+    open = !board.some(Boolean),
+    ready = mine && turn && !g.readingUntil && (!card || seen),
+    done = phase === "finished",
+    checking = phase === "checking";
+  useEffect(() => {
+    if (mine && (turn || checking)) {
+      sessionStorage.draft = JSON.stringify({
+        key: draftKey,
+        i,
+        l,
+        path,
+        seen,
+      });
+    } else if (mine && phase === "explain") {
+      sessionStorage.draft = JSON.stringify({
+        key: draftKey,
+        answer,
+        path: [],
+      });
+    } else sessionStorage.removeItem("draft");
+  }, [draftKey, mine, phase, i, l, path, seen, answer]);
+  const remaining = Math.max(
+    0,
+    Math.ceil((g.deadline ? g.deadline - now - v.offset : g.remaining) / 1000),
+  );
+  useEffect(() => {
+    if (!g.deadline && !g.readingUntil && !v.endAvailableAt) return;
+    time(Date.now());
+    const id = setInterval(() => time(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [g.deadline, g.readingUntil, v.endAvailableAt]);
+  useEffect(() => {
+    if (ready && g.seconds && remaining === 5) feedback("warn");
+  }, [remaining, ready]);
+  useEffect(() => {
+    if (l) feedback("letter");
+  }, [l]);
+  const letter = (x: number) => board[x]?.l || (x === i ? l : "");
+  const spelling = path.map(letter).join("");
+
+  const [directionHint, setDirectionHint] = useState("");
+  const repeated =
+    path.length >= minimum &&
+    spelling.length === path.length &&
+    g.used.includes(spelling);
+  function trace(start: number, end: number) {
+    const next = line(start, end, n);
+    if (next.length > 1 && next.length !== path.length && next.every(letter))
+      feedback("select", next.length);
+    setDirectionHint(next.length ? "" : "Read left to right or top to bottom");
+    select(next.length ? next : [end]);
+  }
+  const candidate = [i, l, ...path].join("/");
+  useEffect(() => {
+    if (
+      err &&
+      spelling &&
+      (err.startsWith(spelling + " ") || err.startsWith("Unknown word"))
+    )
+      reject(candidate);
+  }, [err]);
+  const valid = open
+    ? i !== undefined && opening.includes(l)
+    : candidate !== rejected &&
+      !repeated &&
+      path.length >= minimum &&
+      path.length === spelling.length &&
+      (!l || path.includes(i!));
+  function undo() {
+    setDirectionHint("");
+    clearError();
+    pick(undefined);
+    type("");
+    select([]);
+  }
+  function tap(x: number) {
+    if (!ready) return;
+
+    setDirectionHint("");
+    clearError();
+    focus(x);
+    if (!letter(x)) {
+      pick(x);
+      select([]);
+      return;
+    }
+    if (path.length === 1 && path[0] !== x) {
+      trace(path[0], x);
+    } else select([x]);
+  }
+  function key(k: string, target = i) {
+    const i = target;
+    if (ready && i !== undefined && (!open || opening.includes(k))) {
+      setDirectionHint("");
+      clearError();
+      type(k);
+      if (!path.includes(i)) select([]);
+    }
+  }
+  function submit() {
+    if (valid && ready && connected) {
+      feedback("submit");
+      move("submit", { ...(l ? { i, l } : {}), path: open ? [i] : path });
+    }
+  }
+  const blocked = modal || confirm || (card && !seen) || !ready;
+  useEffect(() => {
+    function press(e: KeyboardEvent) {
+      if (blocked || e.ctrlKey || e.metaKey || e.altKey || e.isComposing)
+        return;
+      const k = e.key;
+      if (err && k !== "Enter") clearError();
+      if (
+        k === "Enter" &&
+        e.target instanceof HTMLButtonElement &&
+        e.target.matches(":focus-visible") &&
+        !e.target.hasAttribute("data-x")
+      )
+        return;
+      if (k.startsWith("Arrow")) {
+        e.preventDefault();
+        document.querySelector<HTMLElement>(".board")?.classList.add("arrows");
+        const step =
+          { ArrowLeft: -1, ArrowRight: 1, ArrowDown: n, ArrowUp: -n }[k] || 0;
+        const next = cursor + step;
+        if (
+          next >= 0 &&
+          next < board.length &&
+          (Math.abs(step) === n ||
+            Math.floor(cursor / n) === Math.floor(next / n))
+        )
+          document
+            .querySelector<HTMLButtonElement>('[data-x="' + next + '"]')
+            ?.focus();
+      } else if (k === "Enter") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (valid && (open || cursor === path.at(-1))) submit();
+        else tap(cursor);
+      } else if (k === "Escape" || k === "Backspace") undo();
+      else if (/^[a-z]$/i.test(k)) {
+        const upper = k.toUpperCase();
+        if (i !== undefined) key(upper);
+        else if (!board[cursor] && (!open || opening.includes(upper))) {
+          setDirectionHint("");
+          pick(cursor);
+          key(upper, cursor);
+        }
+      }
+    }
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  });
+  const last = g.history.at(-1);
+  // A page reloaded against a pre-upgrade room can still finish its game.
+  const winner =
+    g.winner === undefined
+      ? g.scores[0] === g.scores[1]
+        ? null
+        : Number(g.scores[1] > g.scores[0])
+      : g.winner;
+  const result = g.abandoned
+    ? "Match ended"
+    : winner === null
+      ? "A draw"
+      : winner === me
+        ? "You won!"
+        : names[winner] + " wins!";
+  useEffect(() => {
+    if (confirm === "endIdle" && (!v.endAvailableAt || idleSeconds > 0))
+      ask("");
+  }, [v.endAvailableAt, confirm]);
+  const idleSeconds = Math.max(
+    0,
+    Math.ceil((v.endAvailableAt - now - v.offset) / 1000),
+  );
+  const idleAction =
+    !!v.endAvailableAt &&
+    connected &&
+    (idleSeconds ? (
+      <small className="idle">You can end play in {idleSeconds}s</small>
+    ) : (
+      <button className="idle" onClick={() => ask("endIdle")}>
+        End without a winner
+      </button>
+    ));
+  const pendingAI = phase === "refereeing";
+  const refereePanel = pendingAI && (
+    <div className="stakes checkingAI" role="status">
+      Lex is checking the explanation for {word}…
+    </div>
+  );
+  function closeReading() {
+    if (g.readingUntil) move("finishReading");
+    else dismiss(true);
+  }
+  const readingLeft = Math.max(
+    0,
+    Math.ceil((g.readingUntil - now - v.offset) / 1000),
+  );
+  const review = card && (!turn || !seen || !!g.readingUntil) && (
+    <div
+      className="review"
+      role={compact ? undefined : "dialog"}
+      aria-label="Private review"
+    >
+      {" "}
+      <h2>{names[1 - me]} played</h2>
+      <WordBadge word={card.word} player={1 - me} pending={!turn} />
+      {idleAction}
+      {!v.online[1 - me] && phase !== "explain" && (
+        <small role="status">Opponent offline</small>
+      )}
+      {turn && g.seconds > 0 && (
+        <div className="reviewClock">
+          <Timer /> Turn paused · Resumes in {readingLeft}s
+        </div>
+      )}
+      <div className="definitionScroll" key={phase}>
+        <div className="private">
+          <LockKeyhole /> Only you can see this definition{" "}
+          <Pronounce word={card.word} />
+        </div>
+        {!v.ai && g.answer && (
+          <section className="answer">
+            <small>{names[1 - me]} explained</small>
+            <div>{g.answer}</div>
+          </section>
+        )}
+        <Meaning card={card} lang={lang} />
+        {connected &&
+          card.requestHindi &&
+          !card.loading &&
+          !card.failed &&
+          (phase === "decision" || turn) && (
+            <button onClick={() => move("requestHindi")}>
+              Translate to Hindi with Gemini
+            </button>
+          )}
+      </div>
+      {!connected && (
+        <div className="stakes" role="status">
+          Reconnecting… Your review is waiting.
+        </div>
+      )}
+      {connected && phase === "decision" && (
+        <div className="stakes">
+          Accept to award {names[1 - me]} {card.word.length} points. Challenge
+          to ask {names[1 - me]} to explain {card.word}.{" "}
+          {v.ai ? "Lex judges the answer." : "You judge the answer."} If
+          correct, {names[1 - me]} earns {card.word.length} points and you lose
+          1. If incorrect, {names[1 - me]} loses 1 point.
+        </div>
+      )}
+      {err && <p role="alert">{err}</p>}
+      {connected && card.failed && (phase === "decision" || turn) && (
+        <button onClick={() => move("retry")}>Retry Hindi</button>
+      )}
+      {!connected ? null : turn ? (
+        <button className="primary" onClick={closeReading}>
+          Your turn · Continue
+        </button>
+      ) : phase === "explain" ? (
+        <p>
+          {v.online[active]
+            ? "Waiting for " + names[active] + " to explain " + card.word + "…"
+            : "Opponent offline · Waiting for them to return"}
+        </p>
+      ) : refereePanel ? (
+        refereePanel
+      ) : phase === "verdict" ? (
+        <>
+          <button className="primary" onClick={() => move("correct")}>
+            Correct
+          </button>
+          <button className="primary orange" onClick={() => move("incorrect")}>
+            Incorrect
+          </button>
+        </>
+      ) : (
+        <>
+          <button className="primary" onClick={() => move("accept")}>
+            Accept
+          </button>
+          <button className="primary orange" onClick={() => move("challenge")}>
+            Challenge
+          </button>
+        </>
+      )}
+    </div>
+  );
+  // A submitted word is public. Its outline never becomes the next draft.
+  const [recapIndex, browse] = useState(0);
+  const plays = React.useMemo(
+    () =>
+      done
+        ? g.history
+            .filter((h) => h.word)
+            .sort((a, b) => b.delta[b.p] - a.delta[a.p])
+        : [],
+    [done, g.history],
+  );
+  const highlight = plays[recapIndex];
+  const recapCard = v.recap?.find((c) => c.word === highlight?.word);
+  const marked = done ? highlight?.path || [] : word ? g.selection : path;
+  const progress =
+    g.deadline && g.seconds
+      ? Math.max(
+          0,
+          Math.min(1, (g.deadline - now - v.offset) / (g.seconds * 1000)),
+        )
+      : 0;
+  const first = marked[0],
+    end = marked.at(-1)!;
+  const horizontal = end - first < n;
+  const gain = last?.delta[last.p] || 0;
+  return (
+    <div
+      className={
+        "match " + (review ? "reviewing " : "") + (done ? "finished" : "")
+      }
+    >
+      <div className="scores">
+        {v.names.map((name, p) => (
+          <React.Fragment key={p}>
+            {p === 1 && <small>vs</small>}
+            <div
+              className={
+                (done ? winner === p : active === p) ? "active" + p : ""
+              }
+            >
+              <Animal fox={!!p} />
+              <button
+                className="playerName"
+                title={v.names[p]}
+                aria-label={
+                  "Player details for " + name + (p === me ? " (You)" : "")
+                }
+                onClick={() => show("Players")}
+              >
+                {name.split(/(?<=[a-z])(?=[A-Z])/).map((part, i) => (
+                  <React.Fragment key={i}>
+                    {i > 0 && <wbr />}
+                    {part}
+                  </React.Fragment>
+                ))}
+              </button>
+              {p === me && <small className="you">You</small>}
+              {!v.online[p] && (
+                <i className="offline" aria-label="Offline" title="Offline" />
+              )}
+              <b className={"p" + p}>{g.scores[p]}</b>
+              {reward && last && !!last.delta[p] && (
+                <i className={"floatScore p" + p}>{sign(last.delta[p])}</i>
+              )}
+            </div>
+          </React.Fragment>
+        ))}
+      </div>
+      <div className="strip last" aria-live="polite">
+        {done ? (
+          <>
+            <Crown />
+            {g.history.length} turns ·{" "}
+            {g.abandoned
+              ? "No winner"
+              : g.passes === 2
+                ? g.history
+                    .slice(-2)
+                    .map((h) =>
+                      h.outcome === "timeout"
+                        ? h.p === me
+                          ? "You timed out"
+                          : "Opponent timed out"
+                        : "Pass",
+                    )
+                    .join(" + ")
+                : "Board full"}
+          </>
+        ) : !v.online[1 - me] ? (
+          <span>
+            Opponent offline ·{" "}
+            {g.deadline
+              ? "Clock running"
+              : g.seconds
+                ? "Clock paused"
+                : "No timer"}
+          </span>
+        ) : word ? (
+          <>
+            <Hourglass size="1em" />
+            {pendingAI
+              ? "Lex reviewing"
+              : phase === "decision"
+                ? "Word review"
+                : phase === "explain"
+                  ? "Explanation"
+                  : "Verdict"}{" "}
+            · {g.seconds ? "Clock paused" : "No timer"}
+          </>
+        ) : last?.ai ? (
+          <button
+            className="verdict"
+            onClick={() => show("History")}
+            title="View this turn in score history"
+          >
+            <small>Lex</small> {last.word} · {verdictLabel(last.outcome)}{" "}
+            {last.delta.map((d, p) => (
+              <b className={"p" + p} key={p}>
+                {p === me ? "You" : "Rival"} {d ? sign(d) : "0"}
+              </b>
+            ))}
+            {correction(last) && (
+              <span className="correction">{correction(last)}</span>
+            )}
+          </button>
+        ) : last ? (
+          <>
+            <span>
+              {g.passes === 1 && mine
+                ? ""
+                : last.p === me
+                  ? "You"
+                  : names[last.p]}{" "}
+              {g.passes === 1 && mine
+                ? last.outcome === "timeout"
+                  ? "Timeout · Passing ends play"
+                  : "Passed · Passing ends play"
+                : last.outcome === "correct"
+                  ? "defended"
+                  : last.outcome === "incorrect"
+                    ? "couldn’t defend"
+                    : last.outcome === "pass"
+                      ? "passed"
+                      : last.outcome === "timeout"
+                        ? "ran out of time"
+                        : last.word
+                          ? "played"
+                          : last.outcome}{" "}
+              <em>{last.word}</em>
+            </span>
+            {last.outcome === "opened" &&
+              mine &&
+              seen &&
+              card &&
+              !g.openingRead && (
+                <button
+                  aria-label="Opening meaning"
+                  title={
+                    g.seconds
+                      ? "Read the opening meaning · One pause up to 15 seconds"
+                      : "Read opening meaning"
+                  }
+                  onClick={() =>
+                    g.seconds ? move("readOpening") : dismiss(false)
+                  }
+                >
+                  <BookOpen />
+                </button>
+              )}
+
+            {gain !== 0 && <b className={"p" + last.p}>{sign(gain)}</b>}
+            {last.outcome === "correct" && (
+              <small>{me === last.p ? "Opponent" : "You"} −1</small>
+            )}
+          </>
+        ) : (
+          "First word · A or I"
+        )}
+      </div>
+      <div className={"turn side" + active} aria-live="polite">
+        {done ? (
+          <>
+            {!g.abandoned && <Trophy />}
+            {result}
+          </>
+        ) : g.readingUntil ? (
+          "Opening review · Paused"
+        ) : checking ? (
+          "Checking word…"
+        ) : phase === "outage" ? (
+          "Dictionary offline · Clock paused"
+        ) : turn ? (
+          <>
+            <span>{mine ? "Your turn" : names[active] + "’s turn"}</span>
+            <b
+              role="timer"
+              aria-live="off"
+              className={remaining <= 5 && g.seconds ? "warn" : ""}
+            >
+              <Timer />
+              {g.seconds
+                ? (remaining <= 5 ? "Hurry! " : "") +
+                  Math.floor(remaining / 60)
+                    .toString()
+                    .padStart(2, "0") +
+                  ":" +
+                  String(remaining % 60).padStart(2, "0")
+                : "∞"}
+              {!!g.seconds && (
+                <i className="timeTrack" aria-hidden="true">
+                  <i style={{ transform: "scaleX(" + progress + ")" }} />
+                </i>
+              )}
+            </b>
+          </>
+        ) : pendingAI ? (
+          "Lex · AI referee"
+        ) : mine && phase === "explain" ? (
+          "You’ve been challenged"
+        ) : mine ? (
+          "Word submitted"
+        ) : (
+          "Private review"
+        )}
+      </div>
+      <div
+        hidden={done && collapsed && compact}
+        className={
+          "board" + (zoom && ready ? " zoom" : "") + (err ? " invalid" : "")
+        }
+        style={
+          {
+            gridTemplateColumns: "repeat(" + n + ",1fr)",
+            gridTemplateRows: "repeat(" + n + ",1fr)",
+            "--glyph": 63 / n + "cqw",
+          } as React.CSSProperties
+        }
+        onPointerDown={(e) => {
+          if (!ready) return;
+          const x = Number((e.target as HTMLElement).dataset.x);
+          if (!Number.isInteger(x)) return;
+          e.currentTarget.classList.remove("arrows");
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = x;
+          tap(x);
+        }}
+        onPointerMove={(e) => {
+          const a = drag.current;
+          if (a === undefined || !letter(a) || !ready) return;
+          const x = Number(
+            (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement)
+              ?.dataset.x,
+          );
+          if (Number.isInteger(x) && x !== a) trace(a, x);
+        }}
+        onPointerUp={(e) => {
+          const a = drag.current;
+          const x = Number(
+            (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement)
+              ?.dataset.x,
+          );
+          if (
+            ready &&
+            a !== undefined &&
+            letter(a) &&
+            Number.isInteger(x) &&
+            x !== a
+          )
+            trace(a, x);
+          drag.current = undefined;
+        }}
+        onPointerCancel={() => (drag.current = undefined)}
+      >
+        {board.map((tile, x) => (
+          <button
+            key={x}
+            aria-label={
+              "Row " +
+              (1 + Math.floor(x / n)) +
+              " column " +
+              (1 + (x % n)) +
+              " " +
+              (tile
+                ? tile.l + (tile.p === me ? ", yours" : ", opponent’s")
+                : i === x
+                  ? (l || "empty") + ", draft"
+                  : "empty")
+            }
+            aria-pressed={marked.includes(x)}
+            tabIndex={cursor === x ? 0 : -1}
+            onFocus={() => focus(x)}
+            data-x={x}
+            disabled={!ready}
+            onClick={(e) => {
+              if (e.detail === 0) tap(x);
+            }}
+            className={[
+              letter(x) ? "p" + (tile?.p ?? me) : "",
+              !tile && i === x ? "draft" : "",
+              marked.includes(x) ? "selected" : "",
+              !done &&
+              !word &&
+              !path.length &&
+              i === undefined &&
+              last?.tile?.i === x
+                ? "latest"
+                : "",
+              cursor === x && ready ? "cursor" : "",
+            ].join(" ")}
+          >
+            {letter(x) && <span key={letter(x)}>{letter(x)}</span>}
+          </button>
+        ))}
+        {!!marked.length && (
+          <div
+            className="selection"
+            style={{
+              gridColumn:
+                (first % n) + 1 + " / span " + (horizontal ? marked.length : 1),
+              gridRow:
+                Math.floor(first / n) +
+                1 +
+                " / span " +
+                (horizontal ? 1 : marked.length),
+            }}
+          />
+        )}
+        {reward && done && winner === me && <Celebration victory />}
+        {reward && !done && last?.p === me && gain > 0 && <Celebration />}
+      </div>
+      <article className="controls">
+        {!review && idleAction}
+        {err && !review && (
+          <div role="alert" onClick={clearError}>
+            {err} <X />
+          </div>
+        )}
+        {review ? (
+          compact ? null : (
+            review
+          )
+        ) : done ? (
+          <>
+            <Summary g={g} />
+            <div className="finalScore">
+              <b className="p0">{g.scores[0]}</b>
+              <span>–</span>
+              <b className="p1">{g.scores[1]}</b>
+            </div>
+            <button
+              className="primary"
+              disabled={!connected || g.votes[me] || !v.online[1 - me]}
+              onClick={() => move("rematch")}
+            >
+              <RotateCcw />
+              {!v.online[1 - me]
+                ? "Opponent offline"
+                : g.votes[me]
+                  ? "Waiting for rematch…"
+                  : g.votes[1 - me]
+                    ? "Accept rematch"
+                    : "Rematch"}
+            </button>
+            <div className="resultLinks">
+              <button
+                className="toggleBoard"
+                onClick={() => collapse(!collapsed)}
+              >
+                {collapsed ? "Show board" : "Hide board"}
+              </button>
+              <button onClick={() => show("History")}>
+                <History /> Score history
+              </button>
+              <button onClick={home}>
+                <House /> Return home
+              </button>
+            </div>
+            {highlight ? (
+              <>
+                <div className="recapNav">
+                  <button
+                    aria-label="Previous word"
+                    disabled={plays.length < 2}
+                    onClick={() =>
+                      browse((recapIndex + plays.length - 1) % plays.length)
+                    }
+                  >
+                    <ChevronLeft />
+                  </button>
+                  <div aria-live="polite">
+                    <small>
+                      {recapIndex === 0 && highlight.delta[highlight.p] > 0
+                        ? "Top word"
+                        : "Word review"}{" "}
+                      · {recapIndex + 1} of {plays.length}
+                    </small>
+                    <strong>
+                      {highlight.word}{" "}
+                      <b className={"p" + highlight.p}>
+                        {sign(highlight.delta[highlight.p])}
+                      </b>
+                    </strong>
+                  </div>
+                  <button
+                    aria-label="Next word"
+                    disabled={plays.length < 2}
+                    onClick={() => browse((recapIndex + 1) % plays.length)}
+                  >
+                    <ChevronRight />
+                  </button>
+                </div>
+                <div
+                  className="recap"
+                  key={highlight.word}
+                  tabIndex={0}
+                  aria-label="Word and score"
+                >
+                  <div className="recapPlayer">
+                    <Animal fox={!!highlight.p} />
+                    <span>
+                      {highlight.p === me ? "You" : names[highlight.p]} ·{" "}
+                      {describePlay(highlight.outcome)}
+                      {highlight.ai &&
+                        " · Lex · " + verdictLabel(highlight.outcome)}
+                    </span>
+                    <Pronounce word={highlight.word} />
+                  </div>
+                  {correction(highlight) && (
+                    <p className="correction">{correction(highlight)}</p>
+                  )}
+                  {recapCard && <Meaning card={recapCard} lang={lang} />}
+                </div>
+              </>
+            ) : (
+              <p>Neither player claimed a word.</p>
+            )}
+          </>
+        ) : ready || (checking && mine) ? (
+          <>
+            <div
+              aria-live="polite"
+              className={"hint" + (valid ? " preview" : "")}
+            >
+              {valid ? (
+                <>
+                  {open ? l : spelling}{" "}
+                  <b className={"p" + me}>+{open ? 1 : path.length}</b>
+                </>
+              ) : open ? (
+                i === undefined ? (
+                  "Tap a square · Open with A or I"
+                ) : (
+                  "Choose A or I for your first point"
+                )
+              ) : directionHint ? (
+                directionHint
+              ) : candidate === rejected ? (
+                "Change a letter or selection"
+              ) : repeated ? (
+                spelling + " already used"
+              ) : i !== undefined && !l ? (
+                <span key="choose" className="stepHint">
+                  Choose one letter
+                </span>
+              ) : path.length > 1 ? (
+                spelling.length !== path.length ? (
+                  "No gaps between letters"
+                ) : (
+                  "Include your new tile"
+                )
+              ) : path.length === 1 ? (
+                "Tap the last letter to finish"
+              ) : (
+                <span key={l ? "swipe" : "tap"} className="stepHint">
+                  {l ? "Swipe to claim" : "Tap to add a letter"}
+                </span>
+              )}
+              {(i !== undefined || path.length > 0) && (
+                <button aria-label="Undo" onClick={undo}>
+                  <Undo2 />
+                </button>
+              )}
+            </div>
+            <div className={open ? "keys opening" : "keys"}>
+              {(open
+                ? [opening.join("")]
+                : ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
+              ).map((row) => (
+                <div key={row}>
+                  {[...row].map((k) => (
+                    <button
+                      disabled={i === undefined || !ready}
+                      key={k}
+                      onClick={() => key(k)}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <button
+              className="primary"
+              disabled={!valid || !ready || !connected}
+              onClick={submit}
+            >
+              {checking
+                ? "Checking…"
+                : phase === "outage"
+                  ? "Retry word"
+                  : !l && path.length && !open
+                    ? "Claim word"
+                    : "Play word"}{" "}
+              <Sparkles color="gold" fill="gold" />
+            </button>
+            <div className="row">
+              {n === 10 && (
+                <button
+                  aria-pressed={zoom}
+                  onClick={() => {
+                    sessionStorage.boardZoom = zoom ? "off" : "on";
+                    magnify(!zoom);
+                  }}
+                >
+                  {zoom ? "Fit" : "Zoom"}
+                </button>
+              )}
+              {phase === "outage" && (
+                <button onClick={() => move("resume")}>Resume timer</button>
+              )}
+              {!open && phase !== "outage" && (
+                <button
+                  disabled={!l || !ready || !connected}
+                  onClick={() => ask("place")}
+                >
+                  Place only (+0)
+                </button>
+              )}
+              <button
+                disabled={!ready || !connected}
+                onClick={() => ask("pass")}
+              >
+                Pass turn <ArrowRight />
+              </button>
+            </div>
+          </>
+        ) : word ? (
+          <>
+            <WordBadge word={word} player={active} pending />
+            {mine && phase === "explain" ? (
+              <>
+                <label>
+                  Explain one meaning of {word} in your own words.
+                  {v.ai && (
+                    <small className="stakes">
+                      A synonym or a clear explanation in English, Hindi or
+                      Hinglish counts. Lex judges your answer
+                      {v.aiProvider ? " with " + v.aiProvider : ""}. Your
+                      opponent won't see your answer. Leave out personal
+                      details.
+                    </small>
+                  )}
+                  <span className="stakes">
+                    Correct gives you {word.length} points and costs{" "}
+                    {names[1 - me]} 1. Incorrect costs you 1 point.
+                  </span>
+                  <textarea
+                    autoFocus
+                    maxLength={500}
+                    value={answer}
+                    onChange={(e) => {
+                      if (err) clearError();
+                      write(e.target.value);
+                    }}
+                  />
+                </label>
+                <button
+                  className="primary"
+                  disabled={!answer.trim() || !connected}
+                  onClick={() => move("explain", { answer })}
+                >
+                  Send explanation
+                </button>
+              </>
+            ) : refereePanel ? (
+              refereePanel
+            ) : (
+              <p className="waiting">
+                <Hourglass />{" "}
+                {v.online[1 - me]
+                  ? phase === "explain"
+                    ? "Waiting for " +
+                      names[active] +
+                      " to explain " +
+                      word +
+                      "…"
+                    : "Waiting for " + names[1 - me] + "…"
+                  : "Opponent offline · Waiting for them to return"}
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="thinking">
+              <Animal fox={!!active} />
+              {v.online[active] && (
+                <div aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+              )}
+            </div>
+            <p>
+              {names[active]} {v.online[active] ? "is thinking…" : "is offline"}
+            </p>
+          </>
+        )}
+      </article>
+      {confirm && (
+        <Modal close={() => ask("")}>
+          {!!g.deadline && <ClockNotice v={v} />}
+          <h2>
+            {confirm === "endIdle"
+              ? "End this match?"
+              : confirm === "place"
+                ? "Place " + l + " for 0 points?"
+                : "Pass your turn?"}
+          </h2>
+          <p>
+            {confirm === "endIdle"
+              ? "No winner will be declared. Unfinished moves will be discarded."
+              : confirm === "place"
+                ? "Your turn ends. Your opponent can claim a word using this tile."
+                : g.passes
+                  ? "This second pass ends the match."
+                  : "Two consecutive passes end the match."}
+          </p>
+          <button
+            className="primary orange"
+            disabled={!connected}
+            onClick={() => {
+              move(confirm, confirm === "place" ? { i, l } : {});
+              ask("");
+            }}
+          >
+            {confirm === "endIdle"
+              ? "End match"
+              : confirm === "place"
+                ? "Place tile"
+                : "Pass"}
+          </button>
+          <button onClick={() => ask("")}>Cancel</button>
+        </Modal>
+      )}
+      {review && compact && !modal && !confirm && (
+        <Modal close={turn ? closeReading : undefined}>{review}</Modal>
+      )}
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);
