@@ -2876,7 +2876,11 @@ button.primary:disabled {
   }
 }
 .summary {
-  padding: 0.38em 0.6em;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: start;
+  padding: 0.5em 0.1em;
   margin-top: 0.32rem;
   border-radius: 0.85em;
   background: #f1ebff;
@@ -2884,6 +2888,23 @@ button.primary:disabled {
   color: #593e7b;
   text-align: center;
   line-height: 1.35;
+}
+.summary span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: clamp(0.73rem, 1vw, 0.92rem);
+  line-height: 1.15;
+}
+.summary span + span {
+  border-left: 1px solid #d6c3fa;
+}
+.summary b {
+  font: 400 1.6rem/1.18 var(--display);
+  color: #4d229e;
+}
+.summary small {
+  grid-column: 1/-1;
 }
 .last button.verdict {
   min-width: 0;
@@ -2983,5 +3004,202 @@ button.primary:disabled {
   }
   .playing .last button.verdict {
     font-size: 11px;
+  }
+}
+
+/* Shortcuts and turn cues */
+.homeScreen .practiceLink {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.48em;
+  min-height: 44px;
+  margin: -0.18em auto 0;
+  padding: 0.45em 1em;
+  border-radius: 2em;
+  color: #5126a1;
+  background: #fffbf3ed;
+  border: 1px solid #e0caef;
+  box-shadow: 0 2px 0 #52288a20;
+}
+.quickPractice {
+  text-align: center;
+}
+.quickPractice > button {
+  margin: 0.5em auto;
+}
+.quickPractice .practice {
+  padding: 1em;
+  background: #f1eaff;
+  border-radius: 1em;
+}
+.quickPractice .practice > div:nth-child(2) button {
+  width: 56px;
+  height: 56px;
+}
+.quickPractice .practice button:enabled {
+  outline: 3px solid #ff9e28;
+  outline-offset: 2px;
+}
+.board .suggested:before {
+  content: "+";
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 7%;
+  color: #6743a7;
+  font: 400 var(--glyph)/1 var(--display);
+  border: 2px dashed #8463bc;
+  border-radius: 18%;
+  pointer-events: none;
+}
+.hint .stepHint:has(svg) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22em;
+}
+.hint .stepHint svg,
+.controls .row button svg {
+  width: 1.08em;
+  height: 1.08em;
+}
+.controls .keys button:disabled {
+  color: #726687;
+  background: #f6f0ed;
+  box-shadow: 0 2px #ddd0c4;
+}
+.controls .keys button:enabled {
+  color: #331866;
+  border-color: #baa0e9;
+  box-shadow:
+    0 2px #b498e3,
+    inset 0 0 0 1px #d5c0f3;
+  background: linear-gradient(#fff, #f9f4ff);
+}
+.controls .keys button:enabled:active {
+  background: #6536cc;
+  color: white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .controls .keys button {
+    transition:
+      background 0.16s,
+      color 0.16s,
+      box-shadow 0.16s;
+  }
+  .board .suggested:before {
+    animation: hintEnter 0.35s ease-out;
+  }
+}
+
+/* Review decisions stay in place as dictionary entries expand. */
+.review .definitionScroll {
+  text-align: left;
+  padding: 0 0.35em;
+  min-height: 3.4em;
+}
+.review .definitionScroll summary {
+  min-height: 38px;
+  padding: 0.5em 0;
+}
+.review .private button {
+  min-height: 36px;
+  min-width: 36px;
+}
+.review .translationStatus {
+  font-size: 0.88em;
+  color: #563493;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+  min-height: 34px;
+}
+.translationStatus button {
+  color: #4b228c;
+  background: #eee4ff;
+  padding: 0.5em 0.85em;
+  border-radius: 1em;
+  min-height: 38px;
+}
+.challengeInfo {
+  background: #f3edff;
+  color: #48336d;
+  border-radius: 14px;
+  margin: 0.5em 0 0.3em;
+  padding: 0.6em 0.9em;
+  font-size: 0.88em;
+}
+.challengeInfo strong {
+  display: block;
+  text-align: left;
+  color: #442179;
+  margin-bottom: 0.28em;
+}
+.challengeInfo div {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 0.65fr;
+  text-align: left;
+  line-height: 1.5;
+}
+.challengeInfo b:last-child {
+  text-align: right;
+}
+.reviewActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.72em;
+  flex: none;
+}
+.reviewActions button.primary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2em;
+  padding: 0.54em 0.16em;
+  font-size: clamp(1.15rem, 5.6vw, 1.44rem);
+  min-height: 56px;
+}
+.reviewActions button span {
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+}
+.reviewActions svg {
+  width: 0.94em;
+  height: 0.94em;
+  stroke-width: 2.5;
+}
+.reviewActions button small {
+  font:
+    900 0.78rem/1.25 Nunito,
+    sans-serif;
+  letter-spacing: 0;
+}
+.reviewActions button.orange,
+.reviewActions button.orange:enabled:hover {
+  color: #451902;
+  text-shadow: none;
+  background: linear-gradient(#ffb85d, #ff8d32);
+}
+@media (max-height: 650px) {
+  .challengeInfo {
+    font-size: 0.82rem;
+    padding: 0.4em 0.7em;
+  }
+  .reviewActions button.primary {
+    padding: 0.36em 0.15em;
+  }
+  .review {
+    overflow-y: auto;
+    justify-content: safe center;
+  }
+}
+@media (max-width: 350px) {
+  .reviewActions button small {
+    font-size: 0.73rem;
+  }
+  .reviewActions {
+    gap: 0.48em;
   }
 }

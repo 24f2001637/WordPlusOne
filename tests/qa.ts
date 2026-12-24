@@ -89,6 +89,20 @@ try {
   await a.locator(".meaning").first().waitFor();
   await shot(a, "translation");
   assert(await a.getByText(/Loading Hindi/).isVisible());
+  assert(
+    await a
+      .locator(".translationStatus")
+      .evaluate(
+        (el) =>
+          el.getBoundingClientRect().bottom <= innerHeight &&
+          !el.closest(".definitionScroll"),
+      ),
+  );
+  assert.match(await a.locator(".challengeInfo").innerText(), /Opponent \+2/);
+  assert.equal(
+    await button(a, "Accept").getAttribute("aria-describedby"),
+    "acceptEffect",
+  );
   assert(await button(a, "Challenge").isEnabled());
   await click(a, "Accept");
   await tile(a, 23).click();
@@ -156,7 +170,7 @@ try {
     await click(p, "Pass");
   }
   await b.getByText(/3 submitted/).waitFor();
-  assert.match(await b.locator(".summary").innerText(), /1 defended/);
+  assert.match((await b.locator(".summary").textContent()) ?? "", /1 defended/);
   await shot(b, "summary");
   console.log(
     "7x7 timed passed, isolation, deadline, translation, dictionary retry, Lex, duplicate, plural, results",

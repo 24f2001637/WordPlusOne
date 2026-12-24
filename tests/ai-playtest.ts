@@ -135,12 +135,13 @@ try {
       await click(p, "Pass");
     }
     for (const p of [a, b]) {
-      const summary = await p.locator(".summary").innerText();
-      assert.match(
-        summary,
-        correct ? /3 submitted · 3 scored/ : /3 submitted · 2 scored/,
-      );
-      assert.match(summary, correct ? /1 defended/ : /1 failed defense/);
+      assert.deepEqual(await p.locator(".summary span").allTextContents(), [
+        "3 submitted",
+        correct ? "3 scored" : "2 scored",
+        correct ? "1 defended" : "0 defended",
+        correct ? "0 failed defenses" : "1 failed defense",
+      ]);
+      await p.getByText(/Both players passed/).waitFor();
       const own = p === a;
       // Locate CAN regardless of how the recap sorts a negative-scoring play.
       for (

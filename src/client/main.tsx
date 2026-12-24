@@ -3,6 +3,12 @@ import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import {
   Trophy,
+  Gamepad2,
+  ZoomIn,
+  ZoomOut,
+  Swords,
+  MoveRight,
+  MoveDown,
   Check,
   Plus,
   Ticket,
@@ -221,15 +227,24 @@ function Summary({ g }: { g: Game }) {
   const words = g.history.filter((h) => h.word);
   const count = (outcome: string) =>
     words.filter((h) => h.outcome === outcome).length;
+  const unrated = count("uncertain") + count("unavailable");
+  const stats = [
+    [words.length, "submitted"],
+    [words.filter((h) => h.delta[h.p] > 0).length, "scored"],
+    [count("correct"), "defended"],
+    [
+      count("incorrect"),
+      count("incorrect") === 1 ? "failed defense" : "failed defenses",
+    ],
+  ] as const;
   return (
-    <div className="summary">
-      {words.length} submitted · {words.filter((h) => h.delta[h.p] > 0).length}{" "}
-      scored
-      <br />
-      {count("correct")} defended · {count("incorrect")}{" "}
-      {count("incorrect") === 1 ? "failed defense" : "failed defenses"}
-      {count("uncertain") + count("unavailable") > 0 &&
-        " · " + (count("uncertain") + count("unavailable")) + " unrated"}
+    <div className="summary" role="group" aria-label="Match totals">
+      {stats.map(([total, label]) => (
+        <span key={label}>
+          <b>{total}</b> {label}
+        </span>
+      ))}
+      {unrated > 0 && <small>{unrated} without a ruling</small>}
     </div>
   );
 }
@@ -314,12 +329,6 @@ function Meaning({ card, lang }: { card: Card; lang: string }) {
           </summary>
           {entries.slice(1)}
         </details>
-      )}
-      {card.loading && <p role="status">Loading Hindi… English is ready.</p>}
-      {card.failed && (
-        <p role="status">
-          Hindi translation failed. The English definition is available.
-        </p>
       )}
     </>
   );
@@ -985,9 +994,9 @@ function App() {
                   </em>
                 </h1>
                 <p>
-                  Play with a friend. Start with A or I.
+                  Take turns with a friend.
                   <br />
-                  Take turns adding <b>one letter.</b>
+                  Score <b>1 point per letter</b> in your word.
                 </p>
                 {Object.keys(sessionStorage)
                   .filter((key) => key.startsWith(savedPrefix))
@@ -1010,6 +1019,12 @@ function App() {
                   onClick={() => go("Join match")}
                 >
                   <Ticket /> Join match
+                </button>
+                <button
+                  className="practiceLink"
+                  onClick={() => show("Practice a turn")}
+                >
+                  <Gamepad2 /> Practice a turn
                 </button>
               </>
             )}
@@ -1074,6 +1089,17 @@ function App() {
               </button>
               <button onClick={() => stepAway(v)}>Step away</button>
             </>
+          ) : modal === "Practice a turn" ? (
+            <div className="quickPractice">
+              <p>Your friend played A. Add T to make AT.</p>
+              <Practice />
+              <button onClick={() => show("How to play")}>
+                <BookOpen /> Full rules
+              </button>
+              <button className="primary" onClick={() => show("")}>
+                Back to menu
+              </button>
+            </div>
           ) : modal === "How to play" ? (
             <Guide ai={v?.ai ?? hasLex} close={() => show("")} />
           ) : modal.startsWith("Invite") ? (
@@ -1373,7 +1399,13 @@ function Match({
           <Timer /> Turn paused · Resumes in {readingLeft}s
         </div>
       )}
-      <div className="definitionScroll" key={phase}>
+      <div
+        className="definitionScroll"
+        key={phase}
+        tabIndex={0}
+        role="region"
+        aria-label="Word meanings"
+      >
         <div className="private">
           <LockKeyhole /> Only you can see this definition{" "}
           <Pronounce word={card.word} />
@@ -1400,19 +1432,34 @@ function Match({
           Reconnecting… Your review is waiting.
         </div>
       )}
+      {connected &&
+        (phase === "decision" || turn) &&
+        (card.loading || card.failed) && (
+          <div role="status" className="translationStatus">
+            {card.loading ? (
+              "Loading Hindi… English is ready."
+            ) : (
+              <>
+                Hindi translation failed.{" "}
+                <button onClick={() => move("retry")}>Retry Hindi</button>
+              </>
+            )}
+          </div>
+        )}
       {connected && phase === "decision" && (
-        <div className="stakes">
-          Accept to award {names[1 - me]} {card.word.length} points. Challenge
-          to ask {names[1 - me]} to explain {card.word}.{" "}
-          {v.ai ? "Lex judges the answer." : "You judge the answer."} If
-          correct, {names[1 - me]} earns {card.word.length} points and you lose
-          1. If incorrect, {names[1 - me]} loses 1 point.
+        <div className="challengeInfo" id="challengeInfo">
+          <strong>{v.ai ? "Lex judges" : "You judge"} the explanation.</strong>
+          <div>
+            Correct <b>Opponent +{card.word.length}</b>
+            <b>You −1</b>
+          </div>
+          <div>
+            Incorrect <b>Opponent −1</b>
+            <b>You 0</b>
+          </div>
         </div>
       )}
       {err && <p role="alert">{err}</p>}
-      {connected && card.failed && (phase === "decision" || turn) && (
-        <button onClick={() => move("retry")}>Retry Hindi</button>
-      )}
       {!connected ? null : turn ? (
         <button className="primary" onClick={closeReading}>
           Your turn · Continue
@@ -1435,14 +1482,30 @@ function Match({
           </button>
         </>
       ) : (
-        <>
-          <button className="primary" onClick={() => move("accept")}>
-            Accept
+        <div className="reviewActions">
+          <button
+            className="primary"
+            aria-label="Accept"
+            aria-describedby="acceptEffect"
+            onClick={() => move("accept")}
+          >
+            <span>
+              <Check /> Accept
+            </span>
+            <small id="acceptEffect">Opponent +{card.word.length}</small>
           </button>
-          <button className="primary orange" onClick={() => move("challenge")}>
-            Challenge
+          <button
+            className="primary orange"
+            aria-label="Challenge"
+            aria-describedby="challengeEffect challengeInfo"
+            onClick={() => move("challenge")}
+          >
+            <span>
+              <Swords /> Challenge
+            </span>
+            <small id="challengeEffect">Ask for a meaning</small>
           </button>
-        </>
+        </div>
       )}
     </div>
   );
@@ -1522,16 +1585,18 @@ function Match({
             {g.abandoned
               ? "No winner"
               : g.passes === 2
-                ? g.history
-                    .slice(-2)
-                    .map((h) =>
-                      h.outcome === "timeout"
-                        ? h.p === me
-                          ? "You timed out"
-                          : "Opponent timed out"
-                        : "Pass",
-                    )
-                    .join(" + ")
+                ? g.history.slice(-2).every((h) => h.outcome === "pass")
+                  ? "Both players passed"
+                  : g.history
+                      .slice(-2)
+                      .map((h) =>
+                        h.outcome === "timeout"
+                          ? h.p === me
+                            ? "You timed out"
+                            : "Opponent timed out"
+                          : "Pass",
+                      )
+                      .join(" · ")
                 : "Board full"}
           </>
         ) : !v.online[1 - me] ? (
@@ -1743,6 +1808,12 @@ function Match({
               if (e.detail === 0) tap(x);
             }}
             className={[
+              open &&
+              ready &&
+              i === undefined &&
+              x === Math.floor((n - 1) / 2) * (n + 1)
+                ? "suggested"
+                : "",
               letter(x) ? "p" + (tile?.p ?? me) : "",
               !tile && i === x ? "draft" : "",
               marked.includes(x) ? "selected" : "",
@@ -1920,7 +1991,15 @@ function Match({
                 "Tap the last letter to finish"
               ) : (
                 <span key={l ? "swipe" : "tap"} className="stepHint">
-                  {l ? "Swipe to claim" : "Tap to add a letter"}
+                  {l ? (
+                    <>
+                      <span>Swipe to claim</span>
+                      <MoveRight />
+                      <MoveDown />
+                    </>
+                  ) : (
+                    "Tap to add a letter"
+                  )}
                 </span>
               )}
               {(i !== undefined || path.length > 0) && (
@@ -1959,7 +2038,10 @@ function Match({
                   : !l && path.length && !open
                     ? "Claim word"
                     : "Play word"}{" "}
-              <Sparkles color="gold" fill="gold" />
+              <Sparkles
+                color={valid ? "gold" : "currentColor"}
+                fill={valid ? "gold" : "currentColor"}
+              />
             </button>
             <div className="row">
               {n === 10 && (
@@ -1970,7 +2052,15 @@ function Match({
                     magnify(!zoom);
                   }}
                 >
-                  {zoom ? "Fit" : "Zoom"}
+                  {zoom ? (
+                    <>
+                      <ZoomOut /> Fit
+                    </>
+                  ) : (
+                    <>
+                      <ZoomIn /> Zoom
+                    </>
+                  )}
                 </button>
               )}
               {phase === "outage" && (

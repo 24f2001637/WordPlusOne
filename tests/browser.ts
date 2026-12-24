@@ -76,6 +76,15 @@ try {
     );
   }
   await b.setViewportSize({ width: 360, height: 800 });
+  await click(b, "Practice a turn");
+  for (const name of ["Empty square", "T", "A", "End at T", "Play word"])
+    await b
+      .locator(".practice")
+      .getByRole("button", { name, exact: true })
+      .tap();
+  await b.getByText(/AT \+2/).waitFor();
+  await shot(b, "practice");
+  await click(b, "Back to menu");
   await click(b, "How to play");
   for (const name of ["Empty square", "T", "A", "End at T", "Play word"])
     await b
