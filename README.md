@@ -21,11 +21,11 @@ Create a match and share the invite link with a friend. The default is a 5 × 5 
 
 1. **Open** with **A** or **I** for 1 point.
 2. **Build** on subsequent turns by adding one new letter to the board, or claiming an unused word already on the board.
-3. **Select** both endpoints, even for a two-letter word, by tapping or swiping over the exact letters you want to score (right or down). Each letter is worth **+1 point**.
+3. **Select** both endpoints, even for a two-letter word, by tapping or swiping over the exact letters you want to score (right or down). Choose **Play word** to submit the selection. Each letter is worth **1 point**. Choose **Place letter (0)** to add only the letter, or **Pass turn** to leave the board unchanged.
    - *Example:* `A` → `AN` (2) → `CAN` (3) → `SCAN` (4).
 4. **Challenge or accept** — If challenged, explain one established meaning. Lex accepts synonyms, translations and examples that make the meaning clear in English, Hindi or Hinglish. Repeating the word or naming a related object is insufficient. Blank entries and detected instructions to Lex must be edited before judging.
-   - Correct explanation: maker earns the word length, challenger loses **1**.
-   - Incorrect explanation: maker loses **1**.
+   - A correct explanation earns **1 point per letter**. The challenger loses **1 point**.
+   - An incorrect explanation costs the player who played the word **1 point**. The challenger scores **0**.
    - In AI matches, Lex scores the explanation automatically. If the service is unavailable or the verdict is uncertain, the tile stays, the word is used, and the next turn starts with no score change. With AI disabled, the challenger judges the answer.
 5. **End game** — Two consecutive passes or a full board end the match. Rematches alternate who goes first.
 

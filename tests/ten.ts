@@ -97,7 +97,7 @@ export async function ten(a: Page, b: Page, url: string) {
   assert.match(await b.locator(".preview").innerText(), /HEN/);
   await b.waitForTimeout(250);
   await b.screenshot({ path: "test-results/selection.png" });
-  await click(b, "Claim word");
+  await click(b, "Play word");
   await a.getByRole("button", { name: "Challenge" }).waitFor();
   await a.waitForTimeout(350);
   await a.screenshot({ path: "test-results/desktop-review.png" });

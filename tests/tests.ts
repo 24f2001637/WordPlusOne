@@ -420,7 +420,9 @@ test("only voluntary lobby exits free seats, and a host cancellation invalidates
   guest.on("problem", (e) => errors.push(e));
   enter(guest, { code });
   await until(() => errors.length > 0);
-  assert.deepEqual(errors, ["Match not found"]);
+  assert.deepEqual(errors, [
+    "Match not found. Check the code with your friend.",
+  ]);
 });
 test("a lobby exit arriving after start cannot release a playing seat", async (t) => {
   const server = await launch();
@@ -1069,7 +1071,7 @@ test("validation gives a specific reason and usable base form", async (t) => {
   await act(1, "place", { i: 11, l: "R" });
   await act(0, "place", { i: 12, l: "A" });
   await act(1, "submit", { i: 13, l: "N", path: [11, 12, 13] }, true);
-  assert.match(errors.at(-1)!, /inflected.*RUN/);
+  assert.match(errors.at(-1)!, /base verb RUN/);
   await act(1, "submit", { i: 13, l: "Q", path: [12, 13] }, true);
   assert.match(errors.at(-1)!, /Unknown word|dictionary headword/);
 });

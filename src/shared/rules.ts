@@ -117,7 +117,7 @@ export function derive(g: Game, m: Move) {
         (Array.isArray(m.path) &&
           (m.path.length === 0 ||
             (m.path.length === 1 && m.path[0] === tile.i))),
-      "Select only the opening tile",
+      "Select only the opening letter",
     );
     return { tile, word: tile.l, path: [tile.i] };
   }
@@ -139,11 +139,11 @@ export function derive(g: Game, m: Move) {
     expected.length === path.length &&
       expected.every((x, j) => path[j] === x) &&
       (!tile || path.includes(tile.i)),
-    "Select a straight line including your tile",
+    "Select right or down and include your new letter",
   );
   const word = path.map((i) => (i === tile?.i ? tile.l : board[i]?.l)).join("");
   ensure(word.length === path.length, "No gaps allowed");
-  ensure(!g.used.includes(word), "Already claimed");
+  ensure(!g.used.includes(word), "This word has already been played.");
   return { tile, word, path: [...path] };
 }
 export function settle(state: Game, outcome: string, now: number) {
@@ -199,7 +199,7 @@ export function commit(
     g.pendingTile = { ...tile };
   }
   g.selection = [...path];
-  ensure(!g.used.includes(word), "Already claimed");
+  ensure(!g.used.includes(word), "This word has already been played.");
   if (!word) return settle(g, "placed " + tile!.l, now);
   g.word = word;
   g.used.push(word);
@@ -212,7 +212,7 @@ export function commit(
 export function review(g: Game, p: number, m: Move, now: number) {
   ensure(
     p === (g.phase === "explain" ? g.active : 1 - g.active),
-    "Wrong player",
+    "Wait for your opponent to respond.",
   );
   if (g.phase === "decision") {
     if (m.type === "accept") return settle(g, "accepted", now);

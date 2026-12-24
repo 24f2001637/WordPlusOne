@@ -370,7 +370,7 @@ export async function launch(
               a.name.length <= 16 &&
               typeof a.lang === "string" &&
               Object.hasOwn(languages, a.lang),
-            "Check name and language",
+            "Enter a name of 1–16 characters and choose a language.",
           );
           if (a.create === true) {
             ensure(
@@ -405,8 +405,11 @@ export async function launch(
             };
             rooms.set(code, r);
           }
-          ensure(r, "Match not found");
-          ensure(r.seats.length < 2, "Match full");
+          ensure(r, "Match not found. Check the code with your friend.");
+          ensure(
+            r.seats.length < 2,
+            "This match is full. Ask your friend to start another match.",
+          );
           p =
             r.seats.push({
               name: a.name.trim(),
@@ -469,7 +472,7 @@ export async function launch(
                 r.g.votes[1 - p] &&
                 a.rev === r.rev - 1)) &&
             !r.ids.has(a.id),
-          "Stale or repeated action",
+          "The turn has changed. Check the board before playing again.",
         );
         const allowed = fields.get(a.type);
         ensure(
@@ -477,7 +480,7 @@ export async function launch(
             Object.keys(a).every((k) =>
               ["id", "type", "rev", ...allowed].includes(k),
             ),
-          "Invalid action fields",
+          "Couldn’t read your move. Select the letters again.",
         );
         r.ids.add(a.id);
         const g = r.g,
@@ -489,7 +492,7 @@ export async function launch(
               g.deadline > now &&
               !g.openingRead &&
               g.history.at(-1)?.outcome === "opened",
-            "Opening review already used",
+            "You already reviewed the opening word.",
           );
           return update(r, {
             ...g,
@@ -502,7 +505,7 @@ export async function launch(
         if (g.readingUntil && t !== "retry" && t !== "requestHindi") {
           ensure(
             t === "finishReading" && p === g.active,
-            "Finish reading first",
+            "Close the definition to continue your turn.",
           );
           return update(r, {
             ...g,
@@ -650,7 +653,7 @@ export async function launch(
           return r.seats[p].socket?.emit(
             "problem",
             result.status === "unavailable"
-              ? "Dictionary unavailable. Retry your draft."
+              ? "Your word is saved. Retry it or return to the board."
               : rejection(play.word, result.status === "unknown"),
           );
         }

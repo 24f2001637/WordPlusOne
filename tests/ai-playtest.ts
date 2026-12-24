@@ -164,7 +164,7 @@ try {
       );
       await p
         .locator(".historyList")
-        .getByText(correct ? /Challenge failed/ : /Challenge upheld/)
+        .getByText(correct ? /Challenge failed/ : /Challenge succeeded/)
         .waitFor();
     }
     console.log("CAN automatic review and final summary passed", correct);

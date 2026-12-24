@@ -112,7 +112,7 @@ try {
   await tile(b, 45).tap();
   const before = await b.locator(".turn b").innerText();
   await click(b, "Settings");
-  await click(b, "Leave match");
+  await click(b, "Step away");
   await click(b, "Step away");
   await b.locator(".resumeMatch").waitFor();
   await snap(b, "after-leave");

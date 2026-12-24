@@ -43,7 +43,7 @@ try {
     .waitFor({ timeout: 6500 });
   await guest.getByText("Open with A or I", { exact: false }).waitFor();
   await host.getByRole("button", { name: "History" }).click();
-  await host.getByText("timeout", { exact: false }).first().waitFor();
+  await host.getByText("Ran out of time", { exact: false }).first().waitFor();
   console.log(
     "Five-second warning, timeout history and opening handoff passed",
   );

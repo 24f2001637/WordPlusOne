@@ -197,8 +197,8 @@ try {
     await button(p, "Pass turn").waitFor();
     await tile(p, i).click();
     await click(p, "X");
-    await click(p, "Place only (+0)");
-    await click(p, "Place tile");
+    await click(p, "Place letter (0)");
+    await click(p, "Place letter");
   }
   for (const p of [a, b]) {
     await p.getByText(/Board full/).waitFor();

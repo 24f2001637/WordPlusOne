@@ -122,17 +122,19 @@ export function rejection(word: string, unknown = false) {
   if (noun !== key && (parts.includes("NNS") || excluded.has(word)))
     return word + " is plural. Try " + noun.toUpperCase() + ".";
   if (verb !== key && parts.some((t) => t.startsWith("VB")))
-    return word + " is inflected. Try " + verb.toUpperCase() + ".";
+    return (
+      word + " is a verb form. Try the base verb " + verb.toUpperCase() + "."
+    );
   if (
     adj !== key &&
     parts.some((t) => ["JJR", "JJS", "RBR", "RBS"].includes(t))
   )
-    return word + " is inflected. Try " + adj.toUpperCase() + ".";
+    return word + " is a comparison. Try " + adj.toUpperCase() + ".";
   if (parts.includes("NNP"))
     return word + " is a proper name. Try a common word.";
   return unknown
     ? "Unknown word · " + word + " isn’t in this dictionary."
-    : word + " is not a base word. Try another form.";
+    : word + " isn’t a base word. Try the singular or the base verb.";
 }
 type Result = {
   status: "eligible" | "ineligible" | "unknown" | "unavailable";

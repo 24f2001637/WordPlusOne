@@ -38,7 +38,7 @@ try {
     await a.title(),
   );
   await click(a, "Settings");
-  await a.getByText("Key-free demo").waitFor();
+  await a.getByText("Demo dictionary · Limited word list").waitFor();
   await click(a, "Close");
   await a.waitForTimeout(350);
   await shot(a, "home");
@@ -91,7 +91,7 @@ try {
       .locator(".practice")
       .getByRole("button", { name, exact: true })
       .tap();
-  await b.getByText(/AT \+2 · Nice work/).waitFor();
+  await b.getByText(/AT \+2 · One point per letter/).waitFor();
   await b.locator(".sample button").nth(1).tap();
   await b.locator(".sample button").nth(3).tap();
   await b.getByText("ART +3", { exact: true }).waitFor();
@@ -197,14 +197,14 @@ try {
   await tile(a, 11).click();
   await tile(a, 12).click();
   await a.getByText("AT already used").waitFor();
-  assert(await a.getByRole("button", { name: "Claim word" }).isDisabled());
+  assert(await a.getByRole("button", { name: "Play word" }).isDisabled());
   await tile(a, 10).click();
   await click(a, "C");
-  await click(a, "Place only (+0)");
-  await click(a, "Place tile");
+  await click(a, "Place letter (0)");
+  await click(a, "Place letter");
   await tile(b, 10).getByText("C").waitFor();
   await tile(b, 10).dragTo(tile(b, 12));
-  await click(b, "Claim word");
+  await click(b, "Play word");
   await a.reload();
   await click(a, "Accept");
   await tile(a, 6).click();

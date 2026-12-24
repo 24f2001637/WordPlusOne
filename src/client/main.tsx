@@ -188,11 +188,11 @@ function describePlay(outcome: string) {
         opened: "Opening word",
         accepted: "Accepted",
         correct: "Word defended · Challenge failed",
-        incorrect: "Defense failed · Challenge upheld",
-        uncertain: "No ruling · No points",
-        unavailable: "Review unavailable · No points",
+        incorrect: "Defense failed · Challenge succeeded",
+        uncertain: "No ruling · Scores unchanged",
+        unavailable: "Lex unavailable · Scores unchanged",
         pass: "Passed",
-        timeout: "Time ran out · timeout",
+        timeout: "Ran out of time",
       } as Record<string, string>
     )[outcome] ?? outcome.replace(/^placed /, "Placed ")
   );
@@ -200,8 +200,8 @@ function describePlay(outcome: string) {
 function verdictLabel(outcome: string) {
   if (outcome === "correct") return "Correct";
   if (outcome === "incorrect") return "Incorrect";
-  if (outcome === "uncertain") return "Couldn’t judge · 0 points";
-  return "Review failed · 0 points";
+  if (outcome === "uncertain") return "No ruling · Scores unchanged";
+  return "Unavailable · Scores unchanged";
 }
 function correction(h: Game["history"][number]) {
   if (!h.ai || h.outcome !== "incorrect") return null;
@@ -252,7 +252,7 @@ function HistoryList({ g, names }: { g: Game; names: string[] }) {
   return (
     <div className="historyList">
       <div className="historyTitle">
-        Score {g.scores.join(" – ")} · Changes per turn
+        Score {g.scores.join(" – ")} · Turn history
         <br />
         {g.history.length} {g.history.length === 1 ? "turn" : "turns"} ·{" "}
         {g.used.length} {g.used.length === 1 ? "word" : "words"} used
@@ -344,8 +344,8 @@ function Practice() {
             "Choose T.",
             "Tap A to start the word.",
             "Tap T to finish.",
-            "AT is ready to score.",
-            "AT +2 · Nice work!",
+            "Play AT for 2 points.",
+            "AT +2 · One point per letter!",
           ][step]
         }
       </div>
@@ -403,8 +403,8 @@ function Guide({ close, ai }: { close: () => void; ai?: boolean }) {
   return (
     <div className="guide">
       <p>
-        Start with <b>A</b> or <b>I</b> for 1 point. Add one letter or claim an
-        unused word already on the board.
+        <b>Start with A or I.</b> Place it on any square for 1 point. On later
+        turns, add one letter or play an unused word already on the board.
       </p>
       <div
         className="wordChain"
@@ -463,7 +463,10 @@ function Guide({ close, ai }: { close: () => void; ai?: boolean }) {
               <b>
                 {word} +{word.length}
               </b>{" "}
-              · {word === "ART" ? "CART stays free." : "ART stays free."}
+              ·{" "}
+              {word === "ART"
+                ? "You can still play CART."
+                : "You can still play ART."}
             </>
           ) : selection.length === 1 ? (
             "Now tap the last letter."
@@ -475,23 +478,41 @@ function Guide({ close, ai }: { close: () => void; ai?: boolean }) {
         </div>
       </div>
       <p>
-        <b>Read right or down.</b> Swipe or tap both ends. Only the selected
-        word scores. Each English base word can be used once. Use CAT instead of
-        CATS.
+        <b>Select your word.</b> Swipe right or down, or tap the first and last
+        letters. If you added a letter, include it. Choose <b>Play word</b> to
+        claim it. Use the base form, such as CAT instead of CATS.
       </p>
       <p>
-        <b>Accept or challenge.</b> A successful word scores one point per
-        letter. Whoever loses the challenge loses a point. The letter stays and
-        the word is used.{" "}
+        <b>Accept or challenge.</b> Only your opponent sees the definition of
+        your word. If they accept, you score 1 point per letter. If they
+        challenge, explain one meaning.{" "}
         {ai
-          ? "Lex judges your explanation after a challenge. Only your opponent sees the dictionary during word review. If Lex cannot decide, neither score changes."
-          : "The challenger judges the explanation."}
+          ? "Lex judges your explanation."
+          : "The player who challenged you judges your explanation."}
       </p>
       <p>
-        <b>Play for zero</b> by placing a letter alone or passing. A full board
-        or two passes in a row end play. Timeouts count as passes.
+        <b>Correct</b> · You score 1 point per letter and your opponent loses 1
+        point.
+        <br />
+        <b>Incorrect</b> · You lose 1 point and your opponent scores 0.
+        {ai && (
+          <>
+            <br />
+            <b>No ruling</b> · Neither score changes.
+          </>
+        )}{" "}
+        The letter stays on the board. Neither player can reuse the word.
       </p>
-      <small>Keyboard · Arrows move, Enter picks or submits, Esc clears.</small>
+      <p>
+        <b>Place letter</b> adds a letter without playing a word.{" "}
+        <b>Pass turn</b> leaves the board unchanged. Both score 0. The match
+        ends when the board is full or both players pass in a row. Running out
+        of time counts as a pass. Highest score wins.
+      </p>
+      <small>
+        Keyboard · Move with the arrow keys. Press Enter to select or play. Esc
+        clears your move.
+      </small>
       <button className="primary" onClick={close}>
         Got it
       </button>
@@ -542,7 +563,7 @@ function App() {
     }
     const interval = setInterval(sync, 15000);
     socket.on("cancelled", () => {
-      sessionStorage.cancelled = "Your opponent cancelled the match.";
+      sessionStorage.cancelled = "Your opponent canceled the match.";
       home();
     });
     socket.on("connect", () => {
@@ -575,7 +596,9 @@ function App() {
           }
           set(undefined);
           online(true);
-          error(message);
+          error(
+            "You’re already playing this match in another tab. Return to that tab to continue.",
+          );
           return;
         }
         // Earlier servers may still be hosting a match from an old invite.
@@ -702,7 +725,7 @@ function App() {
         {g.starter === v.me ? "You go first" : "Your opponent goes first"}
       </span>
       <small>
-        {v.ai ? "Lex · AI referee" : "Players judge challenges"}
+        {v.ai ? "Lex · AI referee" : "The challenger judges the explanation"}
       </small>
     </div>
   );
@@ -899,10 +922,10 @@ function App() {
                 <h1>{page}</h1>
                 <p className="subtitle">
                   {create
-                    ? "Share a link with a friend. Try 5 × 5 on phones."
+                    ? "Create a match, then send your friend the invite link."
                     : code.length === 6
-                      ? "Choose a name to join the match."
-                      : "Enter your friend’s six-character code."}
+                      ? "Enter the name your opponent will see."
+                      : "Enter your name and the six-character match code."}
                 </p>
                 <label>
                   Your name
@@ -910,7 +933,7 @@ function App() {
                     required
                     maxLength={16}
                     value={name}
-                    placeholder="Your nickname"
+                    placeholder="Name shown in the match"
                     autoComplete="nickname"
                     onChange={(e) => rename(e.target.value)}
                   />
@@ -994,7 +1017,7 @@ function App() {
                 <p>
                   Take turns with a friend.
                   <br />
-                  Score <b>1 point per letter</b> in your word.
+                  Score <b>1 point per letter.</b>
                 </p>
                 {Object.keys(sessionStorage)
                   .filter((key) => key.startsWith(savedPrefix))
@@ -1004,7 +1027,7 @@ function App() {
                       className="resumeMatch"
                       onClick={() => rejoin(key)}
                     >
-                      Resume vs{" "}
+                      Resume match with{" "}
                       {JSON.parse(sessionStorage.getItem(key)!).opponent}{" "}
                       <ArrowRight />
                     </button>
@@ -1044,7 +1067,11 @@ function App() {
           </h2>
           {modal === "Settings" ? (
             <>
-              <small>{mode}</small>
+              <small>
+                {mode === "Live"
+                  ? "Full dictionary"
+                  : "Demo dictionary · Limited word list"}
+              </small>
               {prefs}
               <Preferences />
               {settings}
@@ -1059,7 +1086,11 @@ function App() {
                         : show("Step away?")
                   }
                 >
-                  Leave match
+                  {g?.phase === "lobby"
+                    ? "Leave match"
+                    : g?.phase === "finished"
+                      ? "Return home"
+                      : "Step away"}
                 </button>
               )}
             </>
@@ -1076,11 +1107,11 @@ function App() {
           ) : modal === "Step away?" && v ? (
             <>
               <p>
-                Keep this tab open to resume. An invite link cannot restore your
-                seat.{" "}
+                Return to this tab to resume your match. The invite link won’t
+                reconnect you.{" "}
                 {v.g.seconds
-                  ? "Timed turns keep running. During review your opponent can end the match after 30 seconds offline."
-                  : "Your opponent can end the match after 30 seconds offline."}
+                  ? "The turn timer keeps running. During a review, your opponent can end the match if you’re offline for 30 seconds."
+                  : "Your opponent can end the match if you’re offline for 30 seconds."}
               </p>
               <button className="primary" onClick={() => show("")}>
                 Keep playing
@@ -1343,7 +1374,7 @@ function Match({
   const result = g.abandoned
     ? "Match ended"
     : winner === null
-      ? "A draw"
+      ? "It’s a draw!"
       : winner === me
         ? "You won!"
         : names[winner] + " wins!";
@@ -1359,7 +1390,7 @@ function Match({
     !!v.endAvailableAt &&
     connected &&
     (idleSeconds ? (
-      <small className="idle">You can end play in {idleSeconds}s</small>
+      <small className="idle">You can end the match in {idleSeconds}s</small>
     ) : (
       <button className="idle" onClick={() => ask("endIdle")}>
         End without a winner
@@ -1394,7 +1425,7 @@ function Match({
       )}
       {turn && g.seconds > 0 && (
         <div className="reviewClock">
-          <Timer /> Turn paused · Resumes in {readingLeft}s
+          <Timer /> Timer paused · Resumes in {readingLeft}s
         </div>
       )}
       <div
@@ -1427,7 +1458,7 @@ function Match({
       </div>
       {!connected && (
         <div className="stakes" role="status">
-          Reconnecting… Your review is waiting.
+          Reconnecting… You can review the word once you’re back online.
         </div>
       )}
       {connected &&
@@ -1501,7 +1532,7 @@ function Match({
             <span>
               <Swords /> Challenge
             </span>
-            <small id="challengeEffect">Ask for a meaning</small>
+            <small id="challengeEffect">Ask them to explain</small>
           </button>
         </div>
       )}
@@ -1579,7 +1610,7 @@ function Match({
         {done ? (
           <>
             <Crown />
-            {g.history.length} turns ·{" "}
+            {g.history.length} {g.history.length === 1 ? "turn" : "turns"} ·{" "}
             {g.abandoned
               ? "No winner"
               : g.passes === 2
@@ -1601,22 +1632,22 @@ function Match({
           <span>
             Opponent offline ·{" "}
             {g.deadline
-              ? "Clock running"
+              ? "Timer running"
               : g.seconds
-                ? "Clock paused"
+                ? "Timer paused"
                 : "No timer"}
           </span>
         ) : word ? (
           <>
             <Hourglass size="1em" />
             {pendingAI
-              ? "Lex reviewing"
+              ? "Lex is judging"
               : phase === "decision"
                 ? "Word review"
                 : phase === "explain"
-                  ? "Explanation"
-                  : "Verdict"}{" "}
-            · {g.seconds ? "Clock paused" : "No timer"}
+                  ? "Challenge"
+                  : "Judging the answer"}{" "}
+            · {g.seconds ? "Timer paused" : "No timer"}
           </>
         ) : last?.ai ? (
           <button
@@ -1627,7 +1658,7 @@ function Match({
             <small>Lex</small> {last.word} · {verdictLabel(last.outcome)}{" "}
             {last.delta.map((d, p) => (
               <b className={"p" + p} key={p}>
-                {p === me ? "You" : "Rival"} {d ? sign(d) : "0"}
+                {p === me ? "You" : "Opponent"} {d ? sign(d) : "0"}
               </b>
             ))}
             {correction(last) && (
@@ -1644,8 +1675,8 @@ function Match({
                   : names[last.p]}{" "}
               {g.passes === 1 && mine
                 ? last.outcome === "timeout"
-                  ? "Timeout · Passing ends play"
-                  : "Passed · Passing ends play"
+                  ? "Time ran out · Passing ends the match"
+                  : "Opponent passed · Passing ends the match"
                 : last.outcome === "correct"
                   ? "defended"
                   : last.outcome === "incorrect"
@@ -1685,7 +1716,7 @@ function Match({
             )}
           </>
         ) : (
-          "First word · A or I"
+          "First turn · A or I"
         )}
       </div>
       <div className={"turn side" + active} aria-live="polite">
@@ -1695,11 +1726,15 @@ function Match({
             {result}
           </>
         ) : g.readingUntil ? (
-          "Opening review · Paused"
+          "Opening word · Timer paused"
         ) : checking ? (
           "Checking word…"
         ) : phase === "outage" ? (
-          "Dictionary offline · Clock paused"
+          g.seconds ? (
+            "Dictionary offline · Timer paused"
+          ) : (
+            "Dictionary offline"
+          )
         ) : turn ? (
           <>
             <span>{mine ? "Your turn" : names[active] + "’s turn"}</span>
@@ -1727,11 +1762,15 @@ function Match({
         ) : pendingAI ? (
           "Lex · AI referee"
         ) : mine && phase === "explain" ? (
-          "You’ve been challenged"
+          "Explain your word"
         ) : mine ? (
-          "Word submitted"
+          "Word played"
+        ) : phase === "explain" ? (
+          "You challenged " + word
+        ) : phase === "verdict" ? (
+          "Judge the explanation"
         ) : (
-          "Private review"
+          "Review the word"
         )}
       </div>
       <div
@@ -1972,7 +2011,7 @@ function Match({
               ) : directionHint ? (
                 directionHint
               ) : candidate === rejected ? (
-                "Change a letter or selection"
+                "Change the letter or select another word"
               ) : repeated ? (
                 spelling + " already used"
               ) : i !== undefined && !l ? (
@@ -1981,9 +2020,9 @@ function Match({
                 </span>
               ) : path.length > 1 ? (
                 spelling.length !== path.length ? (
-                  "No gaps between letters"
+                  "Select letters without gaps"
                 ) : (
-                  "Include your new tile"
+                  "Include your new letter"
                 )
               ) : path.length === 1 ? (
                 "Tap the last letter to finish"
@@ -2033,9 +2072,7 @@ function Match({
                 ? "Checking…"
                 : phase === "outage"
                   ? "Retry word"
-                  : !l && path.length && !open
-                    ? "Claim word"
-                    : "Play word"}{" "}
+                  : "Play word"}{" "}
               <Sparkles
                 color={valid ? "gold" : "currentColor"}
                 fill={valid ? "gold" : "currentColor"}
@@ -2062,14 +2099,14 @@ function Match({
                 </button>
               )}
               {phase === "outage" && (
-                <button onClick={() => move("resume")}>Resume timer</button>
+                <button onClick={() => move("resume")}>Return to board</button>
               )}
               {!open && phase !== "outage" && (
                 <button
                   disabled={!l || !ready || !connected}
                   onClick={() => ask("place")}
                 >
-                  Place only (+0)
+                  Place letter (0)
                 </button>
               )}
               <button
@@ -2089,15 +2126,21 @@ function Match({
                   Explain one meaning of {word} in your own words.
                   {v.ai && (
                     <small className="stakes">
-                      A synonym or a clear explanation in English, Hindi or
-                      Hinglish counts. Lex judges your answer. Your
-                      opponent won't see your answer. Leave out personal
+                      Use English, Hindi or Hinglish. A synonym is enough. Lex
+                      checks your explanation privately. Leave out personal
                       details.
                     </small>
                   )}
                   <span className="stakes">
-                    Correct gives you {word.length} points and costs{" "}
-                    {names[1 - me]} 1. Incorrect costs you 1 point.
+                    Correct · You +{word.length}, opponent −1
+                    <br />
+                    Incorrect · You −1, opponent 0
+                    {v.ai && (
+                      <>
+                        <br />
+                        No ruling · Scores unchanged
+                      </>
+                    )}
                   </span>
                   <textarea
                     autoFocus
@@ -2129,7 +2172,9 @@ function Match({
                       " to explain " +
                       word +
                       "…"
-                    : "Waiting for " + names[1 - me] + "…"
+                    : phase === "verdict"
+                      ? names[1 - me] + " is judging your explanation…"
+                      : names[1 - me] + " is reviewing " + word + "…"
                   : "Opponent offline · Waiting for them to return"}
               </p>
             )}
@@ -2147,7 +2192,8 @@ function Match({
               )}
             </div>
             <p>
-              {names[active]} {v.online[active] ? "is thinking…" : "is offline"}
+              {names[active]}{" "}
+              {v.online[active] ? "is choosing a move…" : "is offline"}
             </p>
           </>
         )}
@@ -2164,12 +2210,14 @@ function Match({
           </h2>
           <p>
             {confirm === "endIdle"
-              ? "No winner will be declared. Unfinished moves will be discarded."
+              ? "The match ends without a winner. Unfinished moves won’t count."
               : confirm === "place"
-                ? "Your turn ends. Your opponent can claim a word using this tile."
+                ? "The letter stays on the board. You score 0 points and your turn ends."
                 : g.passes
-                  ? "This second pass ends the match."
-                  : "Two consecutive passes end the match."}
+                  ? last?.outcome === "timeout"
+                    ? "Your opponent ran out of time. Passing now ends the match."
+                    : "Your opponent passed. Passing now ends the match."
+                  : "You score 0 points. If your opponent also passes or runs out of time, the match ends."}
           </p>
           <button
             className="primary orange"
@@ -2182,7 +2230,7 @@ function Match({
             {confirm === "endIdle"
               ? "End match"
               : confirm === "place"
-                ? "Place tile"
+                ? "Place letter"
                 : "Pass"}
           </button>
           <button onClick={() => ask("")}>Cancel</button>
