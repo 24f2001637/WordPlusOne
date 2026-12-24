@@ -1,0 +1,347 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const lemma: Record<
+  "verb" | "noun" | "adjective",
+  (s: string) => string
+> = require("wink-lemmatizer");
+const tags: Record<string, string[]> = require("wink-lexicon").lexicon;
+import type { Sense } from "../shared/rules.ts";
+const entries: Record<string, Sense[]> = {};
+for (const row of `A|article|One unspecified thing.|एक|A bird flew by.|ə
+I|pronoun|The person speaking.|मैं|I can swim.|aɪ
+AT|preposition|In a particular place.|पर|Meet me at school.
+AN|article|One, before a vowel sound.|एक|She ate an apple.
+US|pronoun|The speaker and others as an object.|हमें|Join us.
+HE|pronoun|A male person already mentioned.|वह|He can sing.
+THE|article|Identifies a particular thing.|वह विशेष वस्तु|Close the door.
+BE|verb|To exist.|होना|Let it be.
+NO|adverb|A negative answer.|नहीं|No, thank you.
+THEN|adverb|At that time.|तब|I was young then.
+NOW|adverb|At the present time.|अभी|Start now.
+CAN|verb|To be able to.|सकना|I can dance.
+CAN|noun|A metal container.|धातु का डिब्बा|Open the can.
+HAT|noun|A covering for the head.|टोपी|Wear a hat.
+SCAN|verb|To look over quickly.|सरसरी नज़र डालना|Scan the page.
+BUS|noun|A large road vehicle for passengers.|बस|We took the bus.
+HATE|verb|To dislike someone or something intensely.|किसी व्यक्ति या चीज़ से बहुत नफ़रत करना।|I hate being late.|heɪt
+HEN|noun|An adult female chicken.|मुर्गी|The hen laid an egg.|hɛn
+KNOW|verb|To have information about.|जानना|I know the way.
+CAR|noun|A motor vehicle.|कार|The car stopped.
+CART|noun|A wheeled vehicle for carrying goods.|गाड़ी|Push the cart.
+ART|noun|Creative expression.|कला|She loves art.
+CAT|noun|A small domesticated feline.|बिल्ली|The cat slept.
+RUN|verb|To move quickly on foot.|दौड़ना|Run home.
+SAW|noun|A tool with a toothed blade for cutting.|आरी|Use a saw.|sɔː
+EAT|verb|To consume food.|खाना
+SEE|verb|To perceive with the eyes.|देखना
+HAPPINESS|noun|A feeling of joy.|खुशी
+IN|preposition|Inside.|के अंदर
+IT|pronoun|A thing already mentioned.|यह
+ISLAND|noun|Land surrounded by water.|द्वीप
+ON|preposition|Resting upon.|के ऊपर
+TO|preposition|In the direction of.|की ओर
+AS|conjunction|While.|जब
+AND|conjunction|Also, in addition.|और
+ANT|noun|A small social insect.|चींटी
+RAT|noun|A long-tailed rodent.|चूहा
+MAT|noun|A small floor covering.|चटाई
+BAT|noun|A flying mammal.|चमगादड़
+SATIN|noun|A smooth shiny fabric.|साटन
+DOG|noun|A domesticated canine.|कुत्ता
+GO|verb|To move away.|जाना
+SUN|noun|The star warming Earth.|सूरज
+FUN|noun|Enjoyment.|मज़ा
+WORD|noun|A unit of language.|शब्द
+GAME|noun|An activity played for enjoyment.|खेल`.split("\n")) {
+  const [word, pos, en, local, example, sound] = row.split("|");
+  (entries[word] ??= []).push({ pos, en, local, example, sound });
+}
+const excluded = new Set(
+  "CATS RAN ATE DOGS RUNNING BETTER BEST WORSE WORST HAPPIER HAPPIEST WENT GONE MEN WOMEN CHILDREN TEETH FEET MICE WAS WERE IS ARE BEEN HAS HAD DID DONE".split(
+    " ",
+  ),
+);
+// Common bare abbreviations and unit symbols sometimes have lowercase synset entries.
+const shortForms = new Set(
+  "KM CM MM MG KG ML MS FT MPH KPH HZ GHZ KB MB GB TB USD EUR INR DR MR MRS PROF LTD INC ETC EST DEPT USA UK NASA BBC FBI CIA CPU HTML URL DNA TV WWW".split(
+    " ",
+  ),
+);
+const functionWords = new Set(
+  "A I AT AN US HE THE BE NO THEN NOW CAN IN IT ON TO AS AND".split(" "),
+);
+
+// Match the lexical category against a real lemma. Never reject on endings alone.
+// A distinct noun (e.g. ROSE) may survive removal of a past-tense reading.
+function eligibility(key: string) {
+  const noun = lemma.noun(key),
+    verb = lemma.verb(key),
+    adj = lemma.adjective(key);
+  const parts = Object.hasOwn(tags, key) ? tags[key] : [];
+  const plural = noun !== key;
+  const conjugated = verb !== key;
+  const compared = adj !== key;
+  const inflectedOnly =
+    parts.length > 0 &&
+    parts.every((t) =>
+      [
+        "NNS",
+        "VBD",
+        "VBN",
+        "VBG",
+        "VBZ",
+        "JJR",
+        "JJS",
+        "RBR",
+        "RBS",
+        "NNP",
+        "NNPS",
+      ].includes(t),
+    );
+  return {
+    changed: plural || conjugated || compared || inflectedOnly,
+    allows(pos: string) {
+      if (inflectedOnly) return false;
+      if (pos === "noun")
+        return !plural && !(conjugated && key.endsWith("ing"));
+      if (pos === "verb") return !conjugated;
+      return !compared && !conjugated;
+    },
+  };
+}
+// Explain a rejection only after eligibility has been decided.
+export function rejection(word: string, unknown = false) {
+  const key = word.toLowerCase();
+  const parts = Object.hasOwn(tags, key) ? tags[key] : [];
+  if (shortForms.has(word))
+    return word + " is an abbreviation. Try a full word.";
+  const noun = lemma.noun(key),
+    verb = lemma.verb(key),
+    adj = lemma.adjective(key);
+  if (noun !== key && (parts.includes("NNS") || excluded.has(word)))
+    return word + " is plural. Try " + noun.toUpperCase() + ".";
+  if (verb !== key && parts.some((t) => t.startsWith("VB")))
+    return word + " is inflected. Try " + verb.toUpperCase() + ".";
+  if (
+    adj !== key &&
+    parts.some((t) => ["JJR", "JJS", "RBR", "RBS"].includes(t))
+  )
+    return word + " is inflected. Try " + adj.toUpperCase() + ".";
+  if (parts.includes("NNP"))
+    return word + " is a proper name. Try a common word.";
+  return unknown
+    ? "Unknown word · " + word + " isn’t in this dictionary."
+    : word + " is not a base word. Try another form.";
+}
+type Result = {
+  status: "eligible" | "ineligible" | "unknown" | "unavailable";
+  senses: Sense[];
+};
+const data = new Map<string, Buffer>();
+// Read exact lemma offsets, without WordNet's morphological search.
+function wordnet(word: string) {
+  let found = false;
+  const form = eligibility(word.toLowerCase());
+  const senses: Sense[] = [];
+  for (const [part, pos] of Object.entries({
+    noun: "noun",
+    verb: "verb",
+    adj: "adjective",
+    adv: "adverb",
+  })) {
+    function file(name: string) {
+      const path = "node_modules/wordnet-db/dict/" + name + "." + part;
+      if (!data.has(path)) data.set(path, readFileSync(path));
+      return data.get(path)!;
+    }
+    const key = word.toLowerCase();
+    const idx = file("index"),
+      start = idx.indexOf("\n" + key + " ");
+    if (start < 0) continue;
+    found = true;
+    if (!form.allows(pos)) continue;
+    const fields = idx
+      .toString("utf8", start + 1, idx.indexOf(10, start + 1))
+      .trim()
+      .split(" ");
+    const db = file("data");
+    for (const offset of fields.slice(-Number(fields[2])).map(Number)) {
+      const [head, gloss] = db
+        .toString("utf8", offset, db.indexOf(10, offset))
+        .split("|");
+      const tokens = head.split(" ");
+      if (
+        !tokens
+          .slice(4, 4 + 2 * parseInt(tokens[3], 16))
+          .some((w, i) => i % 2 === 0 && w === key) ||
+        /abbreviation|acronym|plural of|^\(plural\)|past tense|comparative of|superlative of|short for /i.test(
+          gloss,
+        )
+      )
+        continue;
+      senses.push({
+        pos,
+        en: gloss.split('"')[0].trim().replace(/;$/, ""),
+        example: gloss.split('"')[1],
+      });
+    }
+  }
+  return { senses, known: found || form.changed };
+}
+export async function lookup(word: string, live = false): Promise<Result> {
+  try {
+    if (!/^[a-zA-Z]{1,10}$/.test(word))
+      return { status: "ineligible", senses: [] };
+    word = word.toUpperCase();
+    if (excluded.has(word) || shortForms.has(word))
+      return { status: "ineligible", senses: [] };
+    const { senses, known } =
+      live && word !== "SAW" && !functionWords.has(word)
+        ? wordnet(word)
+        : { senses: entries[word] || [], known: false };
+    return {
+      status: senses.length ? "eligible" : known ? "ineligible" : "unknown",
+      senses: senses.map(({ local, ...s }) => s),
+    };
+  } catch {
+    return { status: "unavailable", senses: [] };
+  }
+}
+const cache = new Map<string, { until: number; value: string }>();
+export function hasHindi(word: string, senses: Sense[]) {
+  return (
+    entries[word]?.length === senses.length &&
+    senses.every(
+      (s, i) => s.en === entries[word][i].en && s.pos === entries[word][i].pos,
+    )
+  );
+}
+export async function translate(
+  word: string,
+  senses: Sense[],
+  lang: string,
+  live: boolean,
+  request: typeof fetch = fetch,
+) {
+  if (lang === "en") return senses;
+  if (lang === "hi" && hasHindi(word, senses)) return entries[word];
+  if (!live) throw Error("Demo language unavailable");
+  const url = process.env.TRANSLATE_URL?.trim();
+  const geminiKey = !url ? process.env.GEMINI_API_KEY?.trim() : undefined;
+  if (!url && !geminiKey) throw Error();
+  const model = encodeURIComponent(
+    process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
+  );
+  const keys = senses.map((s) =>
+    JSON.stringify([url || "gemini:" + model, word, s.pos, s.en, lang]),
+  );
+  const result = senses.map((s, i) => {
+    const hit = cache.get(keys[i]);
+    return {
+      ...s,
+      local: hit && hit.until > Date.now() ? hit.value : undefined,
+    };
+  });
+  const missing = result.flatMap((s, i) => (s.local ? [] : [i]));
+  if (!missing.length) return result;
+  function save(i: number, value: string) {
+    result[i].local = value;
+    cache.set(keys[i], { until: Date.now() + 3600000, value });
+  }
+  if (url) {
+    await Promise.all(
+      missing.map(async (i) => {
+        const s = senses[i];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const res = await request(url, {
+              method: "POST",
+              signal: AbortSignal.timeout(4000),
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                source: "en",
+                target: lang,
+                q: s.en,
+                format: "text",
+                api_key: process.env.TRANSLATE_KEY,
+              }),
+            });
+            const local = ((await res.json()) as any).translatedText;
+            if (res.ok && typeof local === "string" && local.trim()) {
+              save(i, local);
+              return;
+            }
+          } catch {}
+        }
+        throw Error("LibreTranslate did not return a translation");
+      }),
+    );
+    return result;
+  }
+  // One explicit Gemini request for all uncached meanings, with no automatic retries.
+  const batch = missing.length > 1;
+  const definitions = missing.map((i) => senses[i].en);
+  const res = await request(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: "POST",
+      signal: AbortSignal.timeout(6000),
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": geminiKey!,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            {
+              text: batch
+                ? "Translate each English definition into concise Hindi in Devanagari. Return a JSON array of strings in the same order."
+                : "Translate this English definition into concise Hindi in Devanagari. Return the translation alone.",
+            },
+          ],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: batch ? JSON.stringify(definitions) : definitions[0] },
+            ],
+          },
+        ],
+        generationConfig: {
+          maxOutputTokens: Math.min(4096, 256 * missing.length),
+          ...(batch
+            ? {
+                responseMimeType: "application/json",
+                responseSchema: { type: "ARRAY", items: { type: "STRING" } },
+              }
+            : {}),
+        },
+      }),
+    },
+  );
+  const data = (await res.json()) as {
+    candidates?: {
+      finishReason?: string;
+      content?: { parts?: { text?: string; thought?: boolean }[] };
+    }[];
+  };
+  const candidate = data.candidates?.[0];
+  const local = candidate?.content?.parts
+    ?.filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("")
+    .trim();
+  if (!res.ok || candidate?.finishReason !== "STOP" || !local)
+    throw Error("Hindi translation incomplete");
+  const values = batch ? JSON.parse(local) : [local];
+  if (
+    !Array.isArray(values) ||
+    values.length !== missing.length ||
+    values.some((x) => typeof x !== "string" || !x.trim())
+  )
+    throw Error("Hindi translation count mismatch");
+  missing.forEach((i, j) => save(i, values[j].trim()));
+  return result;
+}
