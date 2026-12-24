@@ -6,6 +6,10 @@ coverage/
 *.tsbuildinfo
 
 # Local settings and credentials
+.data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 .env
 .env.*
 !.env.example

@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { randomBytes, randomInt } from "node:crypto";
+import { openStore, type Store } from "./storage.ts";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import express from "express";
 import { Server, type Socket } from "socket.io";
 import {
@@ -86,7 +87,7 @@ type Seat = {
   browser?: string;
   name: string;
   lang: string;
-  token: string;
+  tokenHash: string;
   offlineSince?: number;
   socket?: Socket;
 };
@@ -104,6 +105,8 @@ type Room = {
   phaseSince: number;
   reading?: boolean;
 };
+const fingerprint = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
 const secret = () => randomBytes(24).toString("hex");
 export async function launch(
   port = 0,
@@ -113,11 +116,24 @@ export async function launch(
   host = "127.0.0.1",
   clock: () => number = () => Date.now(),
   referee?: Referee,
+  store?: Store,
 ) {
   const app = express(),
     http = createServer(app),
     io = new Server(http, { maxHttpBufferSize: 8192 });
   app.disable("x-powered-by");
+  let closed = false;
+  const checks = new Set<AbortController>();
+  app.use((_req, res, next) => {
+    res.set({
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy":
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss: ws:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    });
+    next();
+  });
   app.get(["/", "/index.html"], (req, res, next) => {
     const local = localHost.test(req.headers.host || "");
     res.cookie(
@@ -133,7 +149,10 @@ export async function launch(
     );
     next();
   });
-  app.get("/healthz", (_req, res) => res.json({ ok: true }));
+  app.get("/healthz", (_req, res) => {
+    const ok = !closed && (store?.healthy() ?? true);
+    res.status(ok ? 200 : 503).json({ ok });
+  });
   const bundle = existsSync("dist/index.html")
     ? readFileSync("dist/index.html", "utf8").match(/src="([^"]+\.js)"/)?.[1]
     : undefined;
@@ -145,29 +164,19 @@ export async function launch(
       },
     }),
   );
-  // Only the game service calls this loopback dictionary endpoint.
-  const api = express();
-  api.get("/words/:word", async (req, res) => {
-    if (!/^[A-Z]{1,10}$/.test(req.params.word)) return res.sendStatus(400);
-    res.json(await lookup(req.params.word, true));
-  });
-  const lexical = live ? api.listen(0, "127.0.0.1") : null;
+  // WordNet is bundled locally. Keep only static dictionary entries here.
+  const entries = new Map<string, Awaited<ReturnType<typeof lookup>>>();
   const validate =
     dictionary ??
     (async (word: string) => {
-      if (!lexical) return lookup(word);
-      try {
-        const addr = lexical.address();
-        if (!addr || typeof addr === "string") throw Error();
-        const res = await fetch(
-          "http://127.0.0.1:" + addr.port + "/words/" + word,
-          { signal: AbortSignal.timeout(4000) },
-        );
-        if (!res.ok) throw Error();
-        return (await res.json()) as Awaited<ReturnType<typeof lookup>>;
-      } catch {
-        return { status: "unavailable" as const, senses: [] };
+      const hit = entries.get(word);
+      if (hit) return hit;
+      const result = await lookup(word, live);
+      if (result.status !== "unavailable") {
+        if (entries.size >= 1024) entries.delete(entries.keys().next().value!);
+        entries.set(word, result);
       }
+      return result;
     });
   // Reject mixed actions before touching the board, clock or dictionary.
   const fields = new Map<string, string[]>([
@@ -190,6 +199,98 @@ export async function launch(
     ["incorrect", []],
   ]);
   const rooms = new Map<string, Room>();
+  const creationWindows = new Map<string, number[]>();
+  const maxRooms = Number(process.env.MAX_MATCHES || 500);
+  if (!Number.isSafeInteger(maxRooms) || maxRooms < 1)
+    throw Error("Invalid MAX_MATCHES");
+  // Limit new rooms only. A returning player must still be able to reconnect.
+  function allowCreate(device: string | undefined) {
+    ensure(
+      rooms.size < maxRooms,
+      "The server is full. Try creating a match later.",
+    );
+    if (!device) return;
+    const now = Date.now();
+    const recent = (creationWindows.get(device) || []).filter(
+      (at) => now - at < 60000,
+    );
+    ensure(
+      recent.length < 8,
+      "Too many new matches. Wait a minute before creating another.",
+    );
+    creationWindows.set(device, [...recent, now]);
+  }
+  function forget(code: string) {
+    rooms.delete(code);
+    store?.drop(code);
+  }
+  function checkpoint(r: Room) {
+    if (!store || closed || rooms.get(r.code) !== r) return;
+    const { seats, rev, g, book, local, last, phaseSince } = r;
+    store.save(
+      r.code,
+      clock(),
+      JSON.stringify({
+        seats: seats.map(({ socket, ...seat }) => seat),
+        rev,
+        g: { ...g, answer: "" },
+        book,
+        local,
+        last,
+        phaseSince,
+        failed: [...r.failed, ...r.loading],
+      }),
+    );
+  }
+  if (store) {
+    const now = clock();
+    for (const row of store.entries()) {
+      const saved = JSON.parse(row.body) as Room & { failed: string[] };
+      const stopped = Math.max(row.saved, store.last);
+      const lastOnline = saved.seats.some((s) => s.offlineSince === undefined)
+        ? stopped
+        : saved.last;
+      if (now - lastOnline >= 3600000) {
+        store.drop(row.code);
+        continue;
+      }
+      const downtime = Math.max(0, now - stopped);
+      const g = saved.g;
+      if (g.deadline) g.deadline += downtime;
+      if (g.readingUntil) g.readingUntil += downtime;
+      // Discard work that had no committed outcome. Never replay an AI call.
+      if (g.phase === "checking" || g.phase === "outage") {
+        g.phase = "turn";
+        g.deadline = g.remaining ? now + g.remaining : 0;
+        g.remaining = 0;
+      }
+      if (g.phase === "refereeing" || g.phase === "verdict")
+        g.phase = "explain";
+      const room: Room = {
+        ...saved,
+        code: row.code,
+        rev: saved.rev + 1,
+        last: lastOnline,
+        phaseSince: saved.phaseSince + downtime,
+        seats: saved.seats.map((s) => ({
+          ...s,
+          offlineSince: s.offlineSince ?? now,
+        })),
+        ids: new Set(),
+        failed: new Set(saved.failed),
+        loading: new Set(),
+      };
+      rooms.set(room.code, room);
+      checkpoint(room);
+    }
+    store.heartbeat(now);
+  }
+  // Stop the turn clocks during service downtime, including unclean exits.
+  const pulse = store
+    ? setInterval(() => {
+        if (rooms.size) store.heartbeat(clock());
+      }, 5000)
+    : undefined;
   // The waiting player may close an abandoned game without awarding points.
   function endAvailableAt(r: Room, p: number) {
     const { g } = r;
@@ -224,6 +325,8 @@ export async function launch(
     );
   }
   function send(r: Room) {
+    if (closed || rooms.get(r.code) !== r) return;
+    checkpoint(r);
     const { g } = r;
     r.seats.forEach(({ socket, lang }, p) => {
       const last = g.history.at(-1);
@@ -295,7 +398,9 @@ export async function launch(
     // A stalled translator must not indefinitely block an otherwise valid decision.
     let limit: ReturnType<typeof setTimeout>;
     Promise.race([
-      Promise.resolve().then(() => translator(w, book[w], lang, live)),
+      Promise.resolve().then(() =>
+        translator(w, book[w], lang, live, fetch, store?.reserve),
+      ),
       new Promise<never>((_, reject) => {
         limit = setTimeout(() => reject(Error()), 13000);
       }),
@@ -360,11 +465,15 @@ export async function launch(
     }
     return false;
   }
+  const cleanup = setInterval(() => {
+    for (const [key, entries] of creationWindows)
+      if (Date.now() - entries.at(-1)! >= 60000) creationWindows.delete(key);
+  }, 60000);
   const tick = setInterval(() => {
     for (const r of rooms.values()) {
       expire(r, clock());
       if (!r.seats.some((s) => s.socket) && clock() - r.last > 3600000)
-        rooms.delete(r.code);
+        forget(r.code);
     }
   }, 100);
   io.on("connection", (socket) => {
@@ -377,7 +486,8 @@ export async function launch(
       socket.disconnect(true);
       return;
     }
-    const device = browserKey(authority, cookie);
+    const browser = browserKey(authority, cookie);
+    const device = browser ? fingerprint(browser) : undefined;
     const clientBundle = socket.handshake.auth?.bundle;
     if (
       (clientBundle ||
@@ -392,6 +502,27 @@ export async function launch(
       );
       return;
     }
+    // Socket events share a burst allowance. Clock requests and invalid moves count too.
+    let credit = 60,
+      lastEvent = clock(),
+      warned = false;
+    socket.use((_, next) => {
+      const now = clock();
+      credit = Math.min(60, credit + Math.max(0, now - lastEvent) / 100);
+      lastEvent = now;
+      if (credit < 1) {
+        if (!warned)
+          socket.emit(
+            "problem",
+            "Too many actions. Wait a moment and try again.",
+          );
+        warned = true;
+        return;
+      }
+      warned = false;
+      credit--;
+      next();
+    });
     socket.on("clock", (ack) => {
       if (typeof ack === "function") ack(clock());
     });
@@ -431,6 +562,9 @@ export async function launch(
       try {
         ensure(!room && a && typeof a === "object");
         let r = rooms.get(a.code);
+        const token =
+          typeof a.token === "string" && a.token ? a.token : secret();
+        const tokenHash = fingerprint(token);
         // The home screen may predate the disconnect. Recheck ownership at join time.
         // Never select between two seats with identical names on the same device.
         if (
@@ -450,7 +584,7 @@ export async function launch(
         if (a.token || a.resume !== undefined) {
           ensure(r, "Match expired or server restarted");
           p = a.token
-            ? r.seats.findIndex((s) => s.token === a.token)
+            ? r.seats.findIndex((s) => s.tokenHash === tokenHash)
             : r.seats.findIndex(
                 (s, i) => i === a.resume && !!device && s.browser === device,
               );
@@ -477,6 +611,7 @@ export async function launch(
                 [0, 30, 60].includes(a.seconds) &&
                 [0, 1, 2].includes(a.starter),
             );
+            allowCreate(device);
             let code = "";
             do {
               code = randomBytes(3).toString("hex").toUpperCase();
@@ -513,7 +648,7 @@ export async function launch(
             r.seats.push({
               name: a.name.trim(),
               lang: a.lang,
-              token: secret(),
+              tokenHash,
               browser: device,
             }) - 1;
           r.rev++;
@@ -521,7 +656,8 @@ export async function launch(
         room = r;
         r.seats[p].offlineSince = undefined;
         r.seats[p].socket = socket;
-        socket.emit("seat", { code: r.code, token: r.seats[p].token });
+        r.seats[p].tokenHash = tokenHash;
+        socket.emit("seat", { code: r.code, token });
         if (!expire(r, clock())) send(r);
       } catch (e) {
         error(e);
@@ -535,7 +671,7 @@ export async function launch(
         return ack(false);
       room = undefined;
       if (p === 0) {
-        rooms.delete(r.code);
+        forget(r.code);
         r.seats[1]?.socket?.emit("cancelled");
       } else {
         r.seats.pop();
@@ -582,7 +718,10 @@ export async function launch(
             ),
           "Couldn’t read your move. Select the letters again.",
         );
-        if (a.type !== "openingStatus") r.ids.add(a.id);
+        if (a.type !== "openingStatus") {
+          if (r.ids.size >= 512) r.ids.delete(r.ids.values().next().value!);
+          r.ids.add(a.id);
+        }
         const g = r.g,
           t = a.type;
         if (t === "openingStatus") {
@@ -681,12 +820,20 @@ export async function launch(
           pending.answer = validateExplanation(pending.answer);
           update(r, pending);
           const controller = new AbortController();
+          checks.add(controller);
           let timer: ReturnType<typeof setTimeout> | undefined;
           let outcome = "unavailable";
           let reason: Game["history"][number]["reason"];
           try {
             const verdict = await Promise.race([
               referee(g.word, pending.answer, controller.signal),
+              new Promise<never>((_, reject) =>
+                controller.signal.addEventListener(
+                  "abort",
+                  () => reject(Error("Review canceled")),
+                  { once: true },
+                ),
+              ),
               new Promise<never>((_, reject) => {
                 timer = setTimeout(() => {
                   controller.abort();
@@ -719,8 +866,9 @@ export async function launch(
             outcome = "unavailable";
           } finally {
             clearTimeout(timer);
+            checks.delete(controller);
           }
-          if (r.g !== pending) return;
+          if (closed || r.g !== pending) return;
           const settled = settle(pending, outcome, clock());
           const entry = settled.history.at(-1)!;
           entry.ai = true;
@@ -760,7 +908,7 @@ export async function launch(
         const checking = { ...g, phase: "checking", deadline: 0, remaining };
         update(r, checking);
         const result = await safeLookup(() => validate(play.word, live));
-        if (r.g !== checking) return;
+        if (closed || r.g !== checking) return;
         if (result.status !== "eligible") {
           update(
             r,
@@ -791,13 +939,20 @@ export async function launch(
   return {
     url: "http://" + host + ":" + (http.address() as any).port,
     close() {
+      if (closed) return;
+      closed = true;
+      for (const check of checks) check.abort();
+      clearInterval(cleanup);
       clearInterval(tick);
+      clearInterval(pulse);
+      store?.heartbeat(clock());
+      store?.close();
       io.close();
-      lexical?.close();
     },
   };
 }
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const store = openStore(process.env.MATCH_DB || ".data/wordplusone.sqlite");
   const server = await launch(
     Number(process.env.PORT || 3000),
     process.env.DICTIONARY === "live",
@@ -806,7 +961,11 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     process.env.GAME_HOST ||
       (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1"),
     undefined,
-    configuredReferee(),
+    configuredReferee(store.reserve),
+    store,
   );
+  const stop = () => server.close();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
   console.log(server.url);
 }

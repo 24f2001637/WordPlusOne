@@ -225,6 +225,7 @@ export async function translate(
   lang: string,
   live: boolean,
   request: typeof fetch = fetch,
+  reserve?: () => void,
 ) {
   if (lang === "en") return senses;
   if (lang === "hi" && hasHindi(word, senses)) return entries[word];
@@ -249,6 +250,7 @@ export async function translate(
   if (!missing.length) return result;
   function save(i: number, value: string) {
     result[i].local = value;
+    if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
     cache.set(keys[i], { until: Date.now() + 3600000, value });
   }
   if (url) {
@@ -282,6 +284,7 @@ export async function translate(
     return result;
   }
   // One explicit Gemini request for all uncached meanings, with no automatic retries.
+  reserve?.();
   const batch = missing.length > 1;
   const definitions = missing.map((i) => senses[i].en);
   const res = await request(

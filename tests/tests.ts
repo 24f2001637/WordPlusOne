@@ -1,3 +1,5 @@
+import { openStore } from "../src/server/storage.ts";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
@@ -541,7 +543,7 @@ test("lookup outage, retry and translation failure, stale response across rematc
   assert(!s[1].card);
   assert.deepEqual(s[0].g.used, []);
 });
-test("live loopback API, deadline preserved and timeout race", async (t) => {
+test("live WordNet, deadline preserved and timeout race", async (t) => {
   let now = Date.now();
   const server = await launch(
     0,
@@ -1292,3 +1294,107 @@ for (const [answer, decision, reason] of [
     }
     assert(!JSON.stringify(game.events).includes(answer));
   });
+
+function testDb() {
+  mkdirSync("test-results", { recursive: true });
+  return mkdtempSync("test-results/restart-") + "/match.sqlite";
+}
+test("restart restores a running timer and interrupted challenge without persisting secrets or replaying AI", async (t) => {
+  const path = testDb();
+  let now = 100000,
+    calls = 0;
+  let store = openStore(path);
+  const judge: Referee = async () => {
+    if (++calls === 1) return new Promise(() => {});
+    return "correct";
+  };
+  const start = () =>
+    launch(0, false, undefined, undefined, undefined, () => now, judge, store);
+  let server = await start();
+  const address = { ...server };
+  const game = await pair(address, ["en", "en"], 30);
+  t.after(() => {
+    game.close();
+    server.close();
+  });
+  const { act, enter, s, events } = game;
+  async function restart() {
+    game.close();
+    server.close();
+    now += 100000;
+    store = openStore(path);
+    server = await start();
+    address.url = server.url;
+    await enter(0);
+    await enter(1);
+    await until(() => s[0].online.every(Boolean));
+  }
+  await act(0, "submit", { i: 0, l: "A" });
+  now += 7000;
+  const secret = events[0].find(([event]) => event === "seat")[1].token;
+  assert(!store.entries()[0].body.includes(secret));
+  await restart();
+  assert.equal(s[1].g.deadline - now, 23000);
+  assert.equal(s[1].g.board[0].l, "A");
+  await act(1, "submit", { i: 1, l: "T", path: [0, 1] });
+  await act(0, "challenge");
+  await act(1, "explain", { answer: "a private answer about location" });
+  assert(!store.entries()[0].body.includes("private answer"));
+  assert.equal(s[0].g.phase, "refereeing");
+  await restart();
+  assert.equal(calls, 1);
+  assert.equal(s[0].g.phase, "explain");
+  assert.equal(s[1].g.word, "AT");
+  assert.deepEqual(s[0].g.scores, [1, 0]);
+  await act(1, "explain", { answer: "a location" });
+  await until(() => s.every((v) => v.g.phase === "turn"));
+  assert.deepEqual(s[0].g.scores, [0, 2]);
+  await act(0, "pass");
+  await act(1, "pass");
+  await restart();
+  assert.deepEqual(
+    s[0].recap.map((card: any) => card.word),
+    ["A", "AT"],
+  );
+  await act(0, "rematch");
+  await act(1, "rematch");
+  assert.equal(s[0].g.round, 2);
+  game.close();
+  server.close();
+  now += 3600001;
+  store = openStore(path);
+  server = await start();
+  assert.equal(store.entries().length, 0);
+});
+
+test("provider budget persists across restarts and rolls off after 24 hours", () => {
+  const path = testDb();
+  let now = 100;
+  let store = openStore(path, 2, () => now);
+  store.reserve();
+  store.close();
+  store = openStore(path, 2, () => now);
+  store.reserve();
+  assert.throws(() => store.reserve(), /limit/);
+  now += 86400001;
+  store.reserve();
+  store.close();
+  assert.throws(() => openStore("dist/matches.sqlite"), /outside/);
+});
+
+test("action burst is bounded and health reports no identifying data", async (t) => {
+  const server = await launch();
+  const client = io(server.url, { forceNew: true });
+  t.after(() => {
+    client.disconnect();
+    server.close();
+  });
+  const messages: string[] = [];
+  client.on("problem", (m) => messages.push(m));
+  for (let i = 0; i < 200; i++) client.emit("move", {});
+  await until(() => messages.some((m) => m.includes("Too many actions")));
+  assert(messages.length < 200);
+  const status = await fetch(server.url + "/healthz");
+  assert.deepEqual(await status.json(), { ok: true });
+  assert.equal(status.headers.get("x-frame-options"), "DENY");
+});

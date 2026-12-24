@@ -39,7 +39,7 @@ export function configuredProvider(): Provider | undefined {
   return "gemini";
 }
 
-export function configuredReferee(): Referee | undefined {
+export function configuredReferee(reserve?: () => void): Referee | undefined {
   const provider = configuredProvider();
   if (!provider) return;
   if (provider === "gemini") {
@@ -48,14 +48,14 @@ export function configuredReferee(): Referee | undefined {
       throw Error(
         "AI_REFEREE=on with Gemini requires a server-side GEMINI_API_KEY. Set AI_REFEREE=off for human review.",
       );
-    return apiReferee(key, fetch, "gemini");
+    return apiReferee(key, fetch, "gemini", reserve);
   }
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key)
     throw Error(
       "AI_REFEREE=on with OpenAI requires a server-side OPENAI_API_KEY. Set AI_REFEREE=off for human review.",
     );
-  return apiReferee(key, fetch, "openai");
+  return apiReferee(key, fetch, "openai", reserve);
 }
 
 function parseVerdict(raw: string): Verdict {
@@ -92,6 +92,7 @@ export function apiReferee(
   key: string,
   request: typeof fetch = fetch,
   provider: Provider = "openai",
+  reserve?: () => void,
 ): Referee {
   // Keep a single budget across all matches on this server process.
   const calls: number[] = [];
@@ -122,6 +123,7 @@ export function apiReferee(
       (calls.length >= 10 && calls[calls.length - 10] > now - 60000)
     )
       throw Error("Review budget reached");
+    reserve?.();
     calls.push(now);
 
     if (provider === "gemini") {

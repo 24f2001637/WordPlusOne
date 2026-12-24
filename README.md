@@ -33,7 +33,7 @@ In timed games the opening definition is optional. Select the book beside the op
 
 After closing a tab, reopen the game in the same browser profile and choose **Resume match**. You can also use your original name and match code in that profile. Keep the original tab for unsent drafts. For a completed match choose **View results**. Timers continue while disconnected.
 
-The server issues an HTTP-only cookie with a 24-hour lifetime refreshed on page load. Use HTTPS outside localhost. The cookie identifies the browser profile, so use separate profiles on shared devices. The server still enforces one active connection per seat. A nickname and code alone cannot recover a disconnected player. Clearing cookies or closing a private browsing session can remove recovery access. Rooms are held in memory on one server and expire after an hour with both players disconnected. A process restart removes the room. During a review, the waiting player can end the match without a winner after 90 seconds without a decision. If the other player disconnects while the clock is paused or unlimited, the option becomes available after 30 seconds offline. Ending this way discards the pending move and preserves completed turns.
+The server issues an HTTP-only cookie with a 24-hour lifetime refreshed on page load. Use HTTPS outside localhost. The cookie identifies the browser profile, so use separate profiles on shared devices. The server still enforces one active connection per seat. A nickname and code alone cannot recover a disconnected player. Clearing cookies or closing a private browsing session can remove recovery access. Rooms expire after an hour with both players disconnected. Restarting on the same database restores the board, scores, current turn, reviews, definitions and rematches. Timers exclude service downtime based on a five-second heartbeat. An interrupted dictionary check returns the player to their turn. An interrupted referee decision requires the player to submit their explanation again. During a review, the waiting player can end the match without a winner after 90 seconds without a decision. If the other player disconnects while the clock is paused or unlimited, the option becomes available after 30 seconds offline. Ending this way discards the pending move and preserves completed turns.
 
 ## AI usage
 
@@ -57,9 +57,15 @@ src/
 └── shared/   # Shared board & scoring rules
 ```
 
+## Local test build
+
+Run `npm run qa:preview` with Node 24.19 or newer after `npm ci`. Open [the local game](http://127.0.0.1:3100) in a normal window and a separate private window. Use two different names. Send the second window the invite link. Both windows must run on the same computer. This command builds the app, loads the full English dictionary, uses built-in Hindi entries and player-judged challenges, and disables external translation and AI credentials. Stop it with Ctrl+C. To test a process restart, run the same command again. The preview uses its own `.data/preview.sqlite` file.
+
+Run `npm run qa:all` to check types, run unit and multiplayer simulations, build the production bundle and run the browser, recovery, countdown and load suites. The browser suites need Chrome. The [QA report](QA_REPORT.md) records results and remaining release checks. The [100-answer referee set](docs/LEX_CASES.md) is for a separate live evaluation and is never automatically sent to a provider.
+
 ## Deployment
 
-Word+1 runs as a single always-on Node.js process with WebSocket support (`/socket.io/`) and a `/healthz` health check endpoint. Active matches live in memory.
+Word+1 runs as a single always-on Node.js process with WebSocket support (`/socket.io/`) and a `/healthz` health check endpoint. Run only one instance per database. SQLite stores match snapshots and request timestamps. Keep the database directory private and writable, outside web assets. Do not commit or serve its files. The health endpoint returns HTTP 503 after a snapshot write failure. Check disk permissions and capacity before restarting.
 
 ### Deploy on Render
 
@@ -69,7 +75,7 @@ This repository includes a [`render.yaml`](render.yaml) blueprint configured for
 2. Enter your `GEMINI_API_KEY` when prompted.
 3. Apply to build and launch with HTTPS and WebSockets enabled.
 
-> **Note:** On Render's free tier, the service sleeps after 15 minutes of inactivity, which clears any in-progress matches.
+> **Storage requirement.** The current blueprint does not attach persistent storage. A new instance with an empty filesystem loses matches and request counters. Before a public release, provision a durable location for MATCH_DB and verify recovery on the actual host.
 
 ### Environment Variables
 
@@ -85,7 +91,9 @@ This repository includes a [`render.yaml`](render.yaml) blueprint configured for
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model ID |
 | `OPENAI_API_KEY` | — | Server-side key if using `AI_PROVIDER=openai` |
 | `OPENAI_MODEL` | `gpt-4.1-mini` | OpenAI model ID |
-| `AI_DAILY_LIMIT` | `100` | Rolling 24-hour referee request cap across all matches (plus 10/min limit). Gemini translation requests are separate. |
+| `AI_DAILY_LIMIT` | `100` | Shared rolling 24-hour limit for referee and Gemini translation requests, plus 10 per minute. Failed calls count. |
+| `MATCH_DB` | `.data/wordplusone.sqlite` | SQLite database used by npm start |
+| `MAX_MATCHES` | `500` | Maximum retained rooms, including lobbies and completed matches |
 | `TRANSLATE_URL` | — | Optional self-hosted LibreTranslate `/translate` endpoint |
 | `TRANSLATE_KEY` | — | Optional API key for LibreTranslate |
 

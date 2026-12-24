@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import { chromium, type Page } from "playwright";
 import { launch } from "../src/server/server.ts";
-import { mkdirSync } from "node:fs";
+import { openStore } from "../src/server/storage.ts";
+import { mkdirSync, mkdtempSync } from "node:fs";
 mkdirSync("test-results", { recursive: true });
-const server = await launch(
-  0,
-  true,
-  undefined,
-  undefined,
-  undefined,
-  undefined,
-  async () => "example_only",
-);
+const path = mkdtempSync("test-results/chrome-restart-") + "/game.sqlite";
+const boot = (port: number) =>
+  launch(
+    port,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async () => "example_only",
+    openStore(path),
+  );
+let server = await boot(0);
 const browser = await chromium.launch({ channel: "chrome" });
 const desktop = await browser.newContext(),
   mobile = await browser.newContext({
@@ -90,6 +95,11 @@ try {
   await b.locator("textarea").waitFor();
   async function recover() {
     await b.close();
+    const port = Number(new URL(server.url).port);
+    server.close();
+    server = await boot(port);
+    await a.reload();
+    await a.getByText(/You challenged AT/).waitFor();
     b = await mobile.newPage();
     await b.goto(server.url);
     await b.locator(".resumeMatch").first().click();

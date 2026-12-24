@@ -1209,6 +1209,25 @@ function App() {
               </small>
               {prefs}
               <Preferences />
+              <details className="privacy">
+                <summary>Privacy and saved matches</summary>
+                <p>
+                  This browser can resume your matches. Use separate browser
+                  profiles on shared devices. The server keeps player names,
+                  scores and played words until the match expires, one hour
+                  after both players leave.
+                </p>
+                <p>
+                  In AI matches, Lex sends the word and your explanation to the
+                  AI provider. The game does not store explanations in match
+                  backups. In player-judged matches, the challenger reads your
+                  explanation.
+                </p>
+                <p>
+                  Hindi translation may send dictionary text to a translation
+                  provider. Both players see all definitions after the match.
+                </p>
+              </details>
               {settings}
               <button onClick={() => show("How to play")}>How to play</button>
               {v && (
@@ -2276,7 +2295,8 @@ function Match({
                   {v.ai && (
                     <small className="stakes">
                       Use English, Hindi or Hinglish. A synonym is enough. Lex
-                      checks your explanation privately. Leave out personal
+                      sends the word and your explanation to{" "}
+                      {v.aiProvider || "the AI provider"}. Leave out personal
                       details.
                     </small>
                   )}

@@ -49,9 +49,38 @@ Local reproduction used the pre-change production build from f7ed03e and two ind
 - **Disconnects, high fairness risk.** The existing waiting player can close a stalled match without a winner after 30 seconds offline when no turn deadline is running, or after 90 seconds of unanswered review. Active timers keep running. This protects casual play from network losses but permits a player to avoid a recorded defeat. Preserve Classic. For an opt-in competitive mode, test a visible 90-second reconnect allowance with a cumulative allowance per player, then award a forfeit only if the other player remains connected. Never award a win for a server outage or when both disconnect. A shorter allowance punishes mobile players, a longer one increases waiting. Durable match state and outage detection should precede ranked results.
 - **Zero-point placements, medium balance risk.** Reproduced a 5×5 game with I and 24 placements, finishing 1–0. These plays also help build words and unblock sparse boards. Preserve Classic. Trial a limit of two consecutive placement-only turns per player in a separate mode. On the next turn require a word or a pass, explain the restriction before play and keep passing available. Compare full boards, pass endings and average scores before adopting it.
 
+## Test readiness pass
+
+| Severity and reproduction | Expected | Earlier result and root cause | Change and verification |
+| --- | --- | --- | --- |
+| Critical · Stop and restart during a timed match or a review | Preserve committed turns and remaining time | Rooms existed only in memory | SQLite snapshots with credential hashes and a five-second heartbeat. Socket tests restored timers, interrupted AI review, results and rematches. Two Chrome contexts resumed a challenge after reopening the same database. |
+| High · Interrupt a ruling | Keep answers private and avoid a duplicate charge | Losing the process lost the review | Resume at the explanation step without saving the text or triggering another model call. Verified with an interrupted mock and a database inspection in the test. |
+| High · Restart near the AI request cap | Preserve limits across restarts | The cap was in memory and excluded Gemini translation | Both request paths reserve a timestamp in the same database. Verified persistence and expiry using a controlled clock. The cap counts requests, not tokens or currency. |
+| High · Send a burst of actions or repeatedly create matches | Bound server work without locking out normal reconnects | No socket event budget or retained-room ceiling | Burst of 60 events per socket, refilling at 10 per second. Eight new matches per minute per recognized browser. Default ceiling of 500 rooms. Automated burst and normal multiplayer tests passed. This does not replace host-level abuse controls. |
+| Medium · Concurrent opening and dictionary checks | Keep synchronized replies responsive | Each lookup made an extra HTTP round trip on the same server | Reuse bundled WordNet directly with a bounded cache. The benchmark below and the dictionary regression suite passed. |
+| Medium · Explain privacy and storage | Tell players what leaves the game | The challenge form omitted the destination | Settings describe recovery, retention and review privacy. The form identifies the configured provider when available. Type checks and browser challenges passed. |
+
+### Local load measurements
+
+Each run used two independent Socket.IO connections per match, a real local dictionary, SQLite snapshots and the same synchronized sequence of eight actions. Each pair started, played A and AT, challenged, explained, ruled and passed twice. The test compares snapshots, score, final phase and health. The combined client and server process ran on one computer. This short burst test favors repeated words and does not establish sustained hosting capacity.
+
+| Matches | Clients | Actions | Earlier p95 | Final median | Final p95 | Final maximum | Combined RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 20 | 80 | 147 ms | 16 ms | 38 ms | 39 ms | 117 MiB |
+| 50 | 100 | 400 | 271 ms | 52 ms | 145 ms | 146 ms | 141 MiB |
+| 100 | 200 | 800 | 505 ms | 100 ms | 173 ms | 177 ms | 175 MiB |
+
+### Remaining beta checks
+
+1. Use separate Chrome profiles for a local match. Reload during a turn, switch profiles during a challenge, inspect both histories and request a rematch. Report browser, board size, turn number, expected result, observed result and a screenshot without private credentials.
+2. Test physical Android and iPhone devices on a private HTTPS staging host. Check screen lock, keyboard, landscape, backgrounding, connection changes, VoiceOver and TalkBack. Desktop touch emulation cannot confirm these.
+3. Verify a durable database volume, host restart, database backup restoration, sustained load with varied words, external availability alerts and server logs before broad release. Storage failures signal HTTP 503. The current blueprint has no persistent disk. A single SQLite database requires a single server instance.
+4. Review the [100 authored examples](docs/LEX_CASES.md) with the intended AI model only after approving usage. All 20 words were checked against local WordNet. No paid model evaluation was run.
+5. Preserve Classic during testing. Revisit the opt-in balance proposals above after collecting real match feedback.
+
 ## Verification
 
-- TypeScript and production build passed. All 53 automated tests passed, including 100 seeded two-client games. The dedicated recovery script is npm run qa:recovery.
+- TypeScript and production build passed. All 56 automated tests passed, including 100 seeded two-client games. The dedicated recovery script is npm run qa:recovery.
 - npm run browser, npm run qa, npm run playtest, npm run playtest:ai and npm run countdown passed. Independent Chrome contexts covered 5×5, 7×7 and 10×10, timed and unlimited play, reconnects, rematches, pass endings, a full board and challenge scoring.
 - Chrome mobile viewports were emulated. Physical phones, Safari, Firefox and live AI judgment quality were not verified. AI provider responses were simulated. The wording changes preserve scoring, word eligibility and turn rules.
 

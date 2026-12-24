@@ -38,7 +38,16 @@ function next(client: Socket, after = 0) {
 
 // Separate oracle. Neither expected scores nor move geometry come from the engine.
 test("100 seeded two-client matches with a deterministic dictionary", async (t) => {
-  const server = await launch(0, false, async (word) => lookup(word, false));
+  // Simulate elapsed time across rematches without sleeping between player actions.
+  let now = Date.now();
+  const server = await launch(
+    0,
+    false,
+    async (word) => lookup(word, false),
+    undefined,
+    undefined,
+    () => now,
+  );
   t.after(server.close);
   const totals = {
     matches: 0,
@@ -68,6 +77,7 @@ test("100 seeded two-client matches with a deterministic dictionary", async (t) 
       let rev = room.rev,
         seq = 0;
       async function both(p: number, event: string, payload: object) {
+        now += 250;
         const states = clients.map((c) => next(c, rev));
         clients[p].emit(event, payload);
         const [a, b] = await Promise.all(states);
