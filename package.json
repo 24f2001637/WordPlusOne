@@ -1,0 +1,47 @@
+{
+  "name": "word-plus-one",
+  "version": "1.0.0",
+  "description": "Private two-player word game with server-authoritative scoring",
+  "private": true,
+  "engines": {
+    "node": ">=24.19.0"
+  },
+  "scripts": {
+    "dev": "npm run build && npm start",
+    "build": "vite build",
+    "start": "node --env-file-if-exists=.env src/server/server.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test tests/tests.ts tests/simulation.ts",
+    "browser": "node tests/browser.ts",
+    "qa": "node tests/qa.ts",
+    "playtest": "node tests/playtest.ts",
+    "playtest:ai": "node tests/ai-playtest.ts",
+    "countdown": "node tests/countdown.ts",
+    "verify": "npm run check && npm test && npm run build"
+  },
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@fontsource/lilita-one": "^5.3.1",
+    "@fontsource/nunito": "^5.3.1",
+    "express": "^5.3.0",
+    "lucide-react": "^1.95.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
+    "wink-lemmatizer": "^3.0.4",
+    "wink-lexicon": "^2.2.0",
+    "wordnet-db": "^3.1.14"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}
