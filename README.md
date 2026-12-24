@@ -11,7 +11,7 @@ Word+1 is a fast, head-to-head two-player word game built for the web. Both play
 - **Real-time 1v1 matches** — Create a room, share a link or 6-character code, and play with synced board state and turn timers over Socket.IO.
 - **Full English dictionary** — Backed by Princeton WordNet 3.1 with lemma and part-of-speech filtering.
 - **Bilingual definitions** — Supports English and Hindi definitions (via self-hosted LibreTranslate or a reviewer-requested Gemini translation, cached for one hour). English review actions stay available during translation. Matching bilingual entries are served locally.
-- **Private challenges & scoring** — Only the opponent receives the dictionary definition, including in the final recap. Accept awards the word length without contacting Lex.
+- **Private challenges & scoring** — During play, only the opponent receives the dictionary definition. After the match both players can browse every submitted word, its meanings, score changes and challenge outcome in History or the final recap. Accept awards the word length without contacting Lex.
 - **Lex, the AI referee** — When enabled, Lex checks the submitted answer privately. A correct answer shows just the verdict and score changes. An incorrect answer also shows the reason. No second AI request is made to explain a verdict.
 - **Reconnect & mobile support** — Refreshing or briefly dropping a connection preserves your seat, board state, and draft. Supports touch drag, tap-to-select, and full keyboard controls.
 
@@ -31,7 +31,9 @@ Create a match and share the invite link with a friend. The default is a 5 × 5 
 
 In timed games the opening definition is optional. Select the book beside the opening move for a single reading pause of up to 15 seconds. Closing the sheet resumes the remaining turn time immediately. Reloading cannot renew this pause. A timeout counts as a pass.
 
-Keep the match tab open to retain your seat. During a review, the waiting player can end the match without a winner after 90 seconds without a decision. If the other player disconnects while the clock is paused or unlimited, the option becomes available after 30 seconds offline. Ending this way discards the pending move and preserves completed turns.
+After closing a tab, reopen the game in the same browser profile and choose **Resume match**. You can also use your original name and match code in that profile. Keep the original tab for unsent drafts. For a completed match choose **View results**. Timers continue while disconnected.
+
+The server issues an HTTP-only cookie with a 24-hour lifetime refreshed on page load. Use HTTPS outside localhost. The cookie identifies the browser profile, so use separate profiles on shared devices. The server still enforces one active connection per seat. A nickname and code alone cannot recover a disconnected player. Clearing cookies or closing a private browsing session can remove recovery access. Rooms are held in memory on one server and expire after an hour with both players disconnected. A process restart removes the room. During a review, the waiting player can end the match without a winner after 90 seconds without a decision. If the other player disconnects while the clock is paused or unlimited, the option becomes available after 30 seconds offline. Ending this way discards the pending move and preserves completed turns.
 
 ## AI usage
 

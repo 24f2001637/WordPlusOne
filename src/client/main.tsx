@@ -77,7 +77,15 @@ type Card = {
   failed: boolean;
   requestHindi?: boolean;
 };
+type Recovery = {
+  code: string;
+  seat: number;
+  name: string;
+  opponent?: string;
+  finished: boolean;
+};
 type View = {
+  reading: boolean;
   endAvailableAt: number;
   ai?: boolean;
   aiProvider?: string;
@@ -101,6 +109,7 @@ function stepAway(v: View) {
   sessionStorage.setItem(
     savedPrefix + v.code,
     JSON.stringify({
+      me: v.me,
       seat: sessionStorage.seat,
       draft: sessionStorage.draft,
       opponent: v.names[1 - v.me],
@@ -208,7 +217,7 @@ function correction(h: Game["history"][number]) {
   if (h.reason === "repeated")
     return "Repeating " + h.word + " does not explain what it means.";
   if (h.reason === "example_only")
-    return "The sentence used " + h.word + " without showing what it means.";
+    return "The example does not show what " + h.word + " means.";
   if (h.reason === "related")
     return (
       "The answer named something related to " +
@@ -248,7 +257,16 @@ function Summary({ g }: { g: Game }) {
     </div>
   );
 }
-function HistoryList({ g, names }: { g: Game; names: string[] }) {
+function HistoryList({
+  g,
+  names,
+  recap,
+}: {
+  g: Game;
+  names: string[];
+  recap?: Card[];
+}) {
+  const definitions = new Map(recap?.map((c) => [c.word, c]));
   return (
     <div className="historyList">
       <div className="historyTitle">
@@ -267,6 +285,7 @@ function HistoryList({ g, names }: { g: Game; names: string[] }) {
         .reverse()
         .map((entry, i) => {
           const { p, word, outcome, delta, ai } = entry;
+          const card = definitions.get(word);
           return (
             <section key={i}>
               <Animal fox={!!p} />
@@ -278,6 +297,7 @@ function HistoryList({ g, names }: { g: Game; names: string[] }) {
                   {word && <strong>{word} · </strong>}
                   {describePlay(outcome)}
                   {ai && <small>Lex · {verdictLabel(outcome)}</small>}
+
                   {correction(entry) && (
                     <small className="correction">{correction(entry)}</small>
                   )}
@@ -291,6 +311,12 @@ function HistoryList({ g, names }: { g: Game; names: string[] }) {
                   </span>
                 ))}
               </div>
+              {card && (
+                <details className="historyDefinition">
+                  <summary>Meaning of {word}</summary>
+                  <Meaning card={card} lang="hi" />
+                </details>
+              )}
             </section>
           );
         })}
@@ -517,9 +543,10 @@ function Guide({ close, ai }: { close: () => void; ai?: boolean }) {
         claim it. Use the base form, such as CAT instead of CATS.
       </p>
       <p>
-        <b>Accept or challenge.</b> Only your opponent sees the definition of
-        your word. If they accept, you score 1 point per letter. If they
-        challenge, explain one meaning.{" "}
+        <b>Accept or challenge.</b> During play, only your opponent sees your
+        definition. Both players can review all words after the match. If they
+        accept, you score 1 point per letter. If they challenge, explain one
+        meaning.{" "}
         {ai
           ? "Lex judges your explanation."
           : "The player who challenged you judges your explanation."}
@@ -554,6 +581,7 @@ function Guide({ close, ai }: { close: () => void; ai?: boolean }) {
   );
 }
 function App() {
+  const [matches, recoveries] = useState<Recovery[]>([]);
   const [copied, setCopied] = useState("");
   useEffect(() => {
     if (!copied) return;
@@ -577,8 +605,12 @@ function App() {
     const timer = setTimeout(() => setSlow(true), 1500);
     return () => clearTimeout(timer);
   }, [connected]);
-  const [lang, pref] = useState(localStorage.lang || "en"),
-    [name, rename] = useState(localStorage.player || ""),
+  const [lang, pref] = useState(
+      Object.hasOwn(languages, localStorage.lang) ? localStorage.lang : "en",
+    ),
+    [name, rename] = useState(
+      (localStorage.player || "").slice(0, 16).replace(/[\uD800-\uDBFF]$/, ""),
+    ),
     [code, setCode] = useState(invite);
   useEffect(() => {
     let offset: number | undefined;
@@ -613,6 +645,7 @@ function App() {
       }
     });
     socket
+      .on("resumable", recoveries)
       .on("disconnect", () => online(false))
       .on("problem", (message: string) => {
         if (message.startsWith("Update available")) {
@@ -660,7 +693,9 @@ function App() {
     socket.on("seat", (s) => {
       clearTimeout(retrySeat);
       retries = 0;
-      sessionStorage.removeItem(savedPrefix + s.code);
+      const steppedAway = sessionStorage.getItem(savedPrefix + s.code);
+      if (steppedAway && JSON.parse(steppedAway).seat === JSON.stringify(s))
+        sessionStorage.removeItem(savedPrefix + s.code);
       sessionStorage.seat = JSON.stringify(s);
       if (invite) {
         invite = "";
@@ -736,6 +771,42 @@ function App() {
     </label>
   );
   const create = page === "New match";
+  const canName = /[^\p{Cf}\s]/u.test(name);
+  function resume(m: Recovery) {
+    error("");
+    const key = savedPrefix + m.code;
+    const saved = sessionStorage.getItem(key);
+    if (saved && JSON.parse(saved).me === m.seat) return rejoin(key);
+    socket.emit("enter", { code: m.code, resume: m.seat });
+  }
+  const choices = matches.filter((m) => !page || (!create && m.code === code));
+  const resumeButtons = choices.length > 0 && (
+    <div className="recoveries" aria-label="Saved matches">
+      {choices.map((m) => (
+        <button
+          type="button"
+          key={m.code + m.seat}
+          className="resumeMatch"
+          disabled={!connected}
+          onClick={() => resume(m)}
+        >
+          <span>
+            {m.finished ? "View results" : "Resume match"} · {m.code}
+            <small>
+              {m.name}
+              {matches.filter(
+                (other) => other.code === m.code && other.name === m.name,
+              ).length > 1
+                ? " (Player " + (m.seat + 1) + ")"
+                : ""}
+              {m.opponent ? " vs " + m.opponent : " · Waiting for opponent"}
+            </small>
+          </span>
+          <ArrowRight />
+        </button>
+      ))}
+    </div>
+  );
   function leaveLobby() {
     socket
       .timeout(4000)
@@ -940,7 +1011,16 @@ function App() {
                 onSubmit={(e) => {
                   e.preventDefault();
                   error("");
-                  localStorage.player = name;
+                  if (!canName)
+                    return error(
+                      "Enter a name with at least one visible character.",
+                    );
+                  const existing = choices.filter(
+                    (m) => m.name === name.trim(),
+                  );
+                  if (!create && existing.length === 1)
+                    return resume(existing[0]);
+                  localStorage.player = name.trim();
                   const f = new FormData(e.currentTarget);
                   socket.emit("enter", {
                     create,
@@ -955,21 +1035,36 @@ function App() {
               >
                 <h1>{page}</h1>
                 <p className="subtitle">
-                  {create
-                    ? "Create a match, then send your friend the invite link."
-                    : code.length === 6
-                      ? "Enter the name your opponent will see."
-                      : "Enter your name and the six-character match code."}
+                  {choices.length
+                    ? "Choose your saved match below to return as the same player."
+                    : create
+                      ? "Create a match, then send your friend the invite link."
+                      : code.length === 6
+                        ? "Enter the name your opponent will see."
+                        : "Enter your name and the six-character match code."}
                 </p>
                 <label>
                   Your name
+                  <small
+                    id="nameLimit"
+                    className="nameLimit"
+                    aria-live="polite"
+                  >
+                    {name.length}/16
+                  </small>
                   <input
+                    aria-label="Your name"
+                    aria-describedby="nameLimit"
+                    aria-invalid={!!name && !canName}
                     required
                     maxLength={16}
                     value={name}
                     placeholder="Name shown in the match"
                     autoComplete="nickname"
-                    onChange={(e) => rename(e.target.value)}
+                    onChange={(e) => {
+                      error("");
+                      rename(e.target.value.slice(0, 16));
+                    }}
                   />
                 </label>
                 {create ? (
@@ -1018,6 +1113,7 @@ function App() {
                   </label>
                 )}
                 {prefs}
+                {resumeButtons}
                 <button className="primary" disabled={!connected}>
                   {create ? "Create match" : "Join match"}
                 </button>
@@ -1053,8 +1149,13 @@ function App() {
                   <br />
                   Score <b>1 point per letter.</b>
                 </p>
+                {resumeButtons}
                 {Object.keys(sessionStorage)
-                  .filter((key) => key.startsWith(savedPrefix))
+                  .filter(
+                    (key) =>
+                      key.startsWith(savedPrefix) &&
+                      !matches.some((m) => key === savedPrefix + m.code),
+                  )
                   .map((key) => (
                     <button
                       key={key}
@@ -1141,8 +1242,8 @@ function App() {
           ) : modal === "Step away?" && v ? (
             <>
               <p>
-                Return to this tab to resume your match. The invite link won’t
-                reconnect you.{" "}
+                Choose Resume match in this browser to return. Keep this tab
+                open to preserve unsent moves.{" "}
                 {v.g.seconds
                   ? "The turn timer keeps running. During a review, your opponent can end the match if you’re offline for 30 seconds."
                   : "Your opponent can end the match if you’re offline for 30 seconds."}
@@ -1174,6 +1275,7 @@ function App() {
             g && (
               <>
                 <HistoryList
+                  recap={v.recap}
                   g={g}
                   names={v.names.map((name, p) => (p === v.me ? "You" : name))}
                 />
@@ -1440,6 +1542,12 @@ function Match({
     if (g.readingUntil) move("finishReading");
     else dismiss(true);
   }
+  // Unlimited opening reviews have no deadline. Sync the visible sheet separately.
+  const readingOpening = !!card && turn && !g.seconds && !seen;
+  useEffect(() => {
+    if (connected && turn && card && !g.seconds && readingOpening !== v.reading)
+      move("openingStatus", { reading: readingOpening });
+  }, [readingOpening, connected, turn, card?.word, v.reading, g.seconds]);
   const readingLeft = Math.max(
     0,
     Math.ceil((g.readingUntil - now - v.offset) / 1000),
@@ -2015,6 +2123,13 @@ function Match({
                     </span>
                     <Pronounce word={highlight.word} />
                   </div>
+                  <div className="recapScore">
+                    {highlight.delta[highlight.p] > 0
+                      ? "Scored"
+                      : "Did not score"}{" "}
+                    · You {sign(highlight.delta[me])} · Opponent{" "}
+                    {sign(highlight.delta[1 - me])}
+                  </div>
                   {correction(highlight) && (
                     <p className="correction">{correction(highlight)}</p>
                   )}
@@ -2227,7 +2342,15 @@ function Match({
             </div>
             <p>
               {names[active]}{" "}
-              {v.online[active] ? "is choosing a move…" : "is offline"}
+              {!v.online[active]
+                ? "is offline"
+                : v.reading
+                  ? "is reviewing the opening word…"
+                  : checking
+                    ? "is checking a word…"
+                    : phase === "outage"
+                      ? "is waiting for the dictionary…"
+                      : "is choosing a move…"}
             </p>
           </>
         )}

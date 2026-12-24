@@ -191,7 +191,9 @@ try {
   await tile(a, 0).click();
   await click(a, "I");
   await click(a, "Play word");
+  await a.getByText(/is reviewing the opening word/).waitFor();
   await click(b, "Your turn · Continue");
+  await a.getByText(/is choosing a move/).waitFor();
   for (let i = 1; i < 25; i++) {
     const p = i % 2 ? b : a;
     await button(p, "Pass turn").waitFor();

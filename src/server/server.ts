@@ -14,7 +14,13 @@ import {
   type Sense,
 } from "../shared/rules.ts";
 import { readFileSync, existsSync } from "node:fs";
-import { lookup, translate, rejection, hasHindi } from "./lexicon.ts";
+import {
+  lookup,
+  translate,
+  rejection,
+  recapSenses,
+  hasHindi,
+} from "./lexicon.ts";
 import {
   configuredProvider,
   configuredReferee,
@@ -65,7 +71,19 @@ async function safeLookup(
     clearTimeout(timeout);
   }
 }
+// The browser cookie authorizes recovery only. A live socket still owns its seat.
+const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+function browserKey(host = "", cookies = "") {
+  const key = localHost.test(host) ? "wp1-local" : "__Host-wp1";
+  const value = cookies
+    .split(";")
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(key + "="))
+    ?.slice(key.length + 1);
+  return value && /^[a-f0-9]{48}$/.test(value) ? value : undefined;
+}
 type Seat = {
+  browser?: string;
   name: string;
   lang: string;
   token: string;
@@ -84,6 +102,7 @@ type Room = {
   failed: Set<string>;
   last: number;
   phaseSince: number;
+  reading?: boolean;
 };
 const secret = () => randomBytes(24).toString("hex");
 export async function launch(
@@ -99,6 +118,21 @@ export async function launch(
     http = createServer(app),
     io = new Server(http, { maxHttpBufferSize: 8192 });
   app.disable("x-powered-by");
+  app.get(["/", "/index.html"], (req, res, next) => {
+    const local = localHost.test(req.headers.host || "");
+    res.cookie(
+      local ? "wp1-local" : "__Host-wp1",
+      browserKey(req.headers.host, req.headers.cookie) ?? secret(),
+      {
+        path: "/",
+        httpOnly: true,
+        secure: !local,
+        sameSite: "lax",
+        maxAge: 86400000,
+      },
+    );
+    next();
+  });
   app.get("/healthz", (_req, res) => res.json({ ok: true }));
   const bundle = existsSync("dist/index.html")
     ? readFileSync("dist/index.html", "utf8").match(/src="([^"]+\.js)"/)?.[1]
@@ -145,6 +179,7 @@ export async function launch(
     ["retry", []],
     ["requestHindi", []],
     ["resume", []],
+    ["openingStatus", ["reading"]],
     ["readOpening", []],
     ["finishReading", []],
     ["rematch", []],
@@ -215,6 +250,7 @@ export async function launch(
         rev: r.rev,
         code: r.code,
         names: r.seats.map((s) => s.name),
+        reading: !!g.readingUntil || !!r.reading,
         online: r.seats.map((s) => !!s.socket),
         me: p,
         endAvailableAt: endAvailableAt(r, p),
@@ -232,10 +268,15 @@ export async function launch(
         recap:
           g.phase === "finished"
             ? g.history
-                .filter((h) => h.word && h.p !== p)
+                .filter((h) => h.word)
                 .map(({ word }) => ({
                   word,
-                  senses: senses(word),
+                  senses:
+                    lang === "hi"
+                      ? (r.local[p][word] ??
+                        r.local[1 - p][word] ??
+                        recapSenses(word, r.book[word]))
+                      : r.book[word],
                   loading: r.loading.has(p + word),
                   failed: r.failed.has(p + word),
                 }))
@@ -294,10 +335,12 @@ export async function launch(
   function update(r: Room, g: Game) {
     if (g.phase !== r.g.phase && g.phase !== "refereeing")
       r.phaseSince = clock();
+    if (g.history.length !== r.g.history.length || g.phase !== "turn")
+      r.reading = false;
     r.g = g;
     r.rev++;
     r.last = clock();
-    // Recaps reuse the original reviewer’s dictionary cards. No new translations.
+    // Completed matches share all entries, without starting new translation calls.
     send(r);
   }
   function expire(r: Room, now: number) {
@@ -325,6 +368,16 @@ export async function launch(
     }
   }, 100);
   io.on("connection", (socket) => {
+    const { host: authority, cookie, origin } = socket.handshake.headers;
+    if (
+      origin &&
+      origin !== "https://" + authority &&
+      !(localHost.test(authority || "") && origin === "http://" + authority)
+    ) {
+      socket.disconnect(true);
+      return;
+    }
+    const device = browserKey(authority, cookie);
     const clientBundle = socket.handshake.auth?.bundle;
     if (
       (clientBundle ||
@@ -354,23 +407,69 @@ export async function launch(
           : "The server could not apply your move. Check the board and resubmit.",
       );
     }
+    if (device) {
+      const matches = [];
+      for (const r of rooms.values()) {
+        for (const [seat, s] of r.seats.entries()) {
+          if (s.browser === device && !s.socket)
+            matches.push({
+              code: r.code,
+              seat,
+              name: s.name,
+              opponent: r.seats[1 - seat]?.name,
+              finished: r.g.phase === "finished",
+              last: r.last,
+            });
+        }
+      }
+      socket.emit(
+        "resumable",
+        matches.sort((a, b) => b.last - a.last),
+      );
+    }
     socket.on("enter", (a) => {
       try {
         ensure(!room && a && typeof a === "object");
         let r = rooms.get(a.code);
-        if (a.token) {
+        // The home screen may predate the disconnect. Recheck ownership at join time.
+        // Never select between two seats with identical names on the same device.
+        if (
+          device &&
+          r &&
+          !a.create &&
+          !a.token &&
+          a.resume === undefined &&
+          typeof a.name === "string"
+        ) {
+          const owned = r.seats.filter(
+            (s) =>
+              !s.socket && s.browser === device && s.name === a.name.trim(),
+          );
+          if (owned.length === 1) a.resume = r.seats.indexOf(owned[0]);
+        }
+        if (a.token || a.resume !== undefined) {
           ensure(r, "Match expired or server restarted");
-          p = r.seats.findIndex((s) => s.token === a.token);
+          p = a.token
+            ? r.seats.findIndex((s) => s.token === a.token)
+            : r.seats.findIndex(
+                (s, i) => i === a.resume && !!device && s.browser === device,
+              );
           ensure(p >= 0, "Seat expired");
           ensure(!r.seats[p].socket, "This seat is open in another tab.");
         } else {
           ensure(
             typeof a.name === "string" &&
-              a.name.trim() &&
-              a.name.length <= 16 &&
-              typeof a.lang === "string" &&
-              Object.hasOwn(languages, a.lang),
-            "Enter a name of 1–16 characters and choose a language.",
+              !!a.name.trim() &&
+              /[^\p{Cf}\s]/u.test(a.name),
+            "Enter a name with at least one visible character.",
+          );
+          ensure(
+            a.name.length <= 16,
+            "Your name must be 16 characters or fewer.",
+          );
+          ensure(
+            typeof a.lang === "string" && Object.hasOwn(languages, a.lang),
+            "Choose English or English + Hindi for word meanings.",
           );
           if (a.create === true) {
             ensure(
@@ -415,6 +514,7 @@ export async function launch(
               name: a.name.trim(),
               lang: a.lang,
               token: secret(),
+              browser: device,
             }) - 1;
           r.rev++;
         }
@@ -482,9 +582,22 @@ export async function launch(
             ),
           "Couldn’t read your move. Select the letters again.",
         );
-        r.ids.add(a.id);
+        if (a.type !== "openingStatus") r.ids.add(a.id);
         const g = r.g,
           t = a.type;
+        if (t === "openingStatus") {
+          ensure(
+            !g.seconds &&
+              p === g.active &&
+              g.phase === "turn" &&
+              g.history.at(-1)?.outcome === "opened" &&
+              typeof a.reading === "boolean",
+          );
+          if (r.reading === a.reading) return;
+          r.reading = a.reading;
+          send(r);
+          return;
+        }
         if (t === "readOpening") {
           ensure(
             g.phase === "turn" &&
@@ -589,7 +702,16 @@ export async function launch(
               verdict === "related"
             ) {
               outcome = "incorrect";
-              reason = verdict === "incorrect" ? "wrong_meaning" : verdict;
+              const tokens =
+                pending.answer.toUpperCase().match(/[\p{L}\p{M}\p{N}]+/gu) ||
+                [];
+              const mentionsWord = tokens.some((t) => t === g.word);
+              reason =
+                verdict === "incorrect" ||
+                ((verdict === "example_only" || verdict === "repeated") &&
+                  !mentionsWord)
+                  ? "wrong_meaning"
+                  : verdict;
             } else if (verdict === "correct" || verdict === "uncertain")
               outcome = verdict;
           } catch {

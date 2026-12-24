@@ -13,6 +13,7 @@
     "check": "tsc --noEmit",
     "test": "node --test tests/tests.ts tests/simulation.ts",
     "browser": "node tests/browser.ts",
+    "qa:recovery": "node tests/round2.ts",
     "qa": "node tests/qa.ts",
     "playtest": "node tests/playtest.ts",
     "playtest:ai": "node tests/ai-playtest.ts",

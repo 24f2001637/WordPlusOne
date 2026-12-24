@@ -116,20 +116,17 @@ export function rejection(word: string, unknown = false) {
   const parts = Object.hasOwn(tags, key) ? tags[key] : [];
   if (shortForms.has(word))
     return word + " is an abbreviation. Try a full word.";
-  const noun = lemma.noun(key),
-    verb = lemma.verb(key),
-    adj = lemma.adjective(key);
-  if (noun !== key && (parts.includes("NNS") || excluded.has(word)))
-    return word + " is plural. Try " + noun.toUpperCase() + ".";
-  if (verb !== key && parts.some((t) => t.startsWith("VB")))
-    return (
-      word + " is a verb form. Try the base verb " + verb.toUpperCase() + "."
-    );
+  // A guessed base form may be used, absent or require dropping the new tile.
+  // Explain the rule without disclosing possible plays.
+  if (lemma.noun(key) !== key && (parts.includes("NNS") || excluded.has(word)))
+    return word + " is plural. Use a singular noun.";
+  if (lemma.verb(key) !== key && parts.some((t) => t.startsWith("VB")))
+    return word + " is a verb form. Use the base verb.";
   if (
-    adj !== key &&
+    lemma.adjective(key) !== key &&
     parts.some((t) => ["JJR", "JJS", "RBR", "RBS"].includes(t))
   )
-    return word + " is a comparison. Try " + adj.toUpperCase() + ".";
+    return word + " is a comparison. Use the base adjective.";
   if (parts.includes("NNP"))
     return word + " is a proper name. Try a common word.";
   return unknown
@@ -218,6 +215,9 @@ export function hasHindi(word: string, senses: Sense[]) {
       (s, i) => s.en === entries[word][i].en && s.pos === entries[word][i].pos,
     )
   );
+}
+export function recapSenses(word: string, senses: Sense[]) {
+  return hasHindi(word, senses) ? entries[word] : senses;
 }
 export async function translate(
   word: string,

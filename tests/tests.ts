@@ -265,7 +265,7 @@ test("Gemini API referee restricts payload and refuses failed, malformed or inco
   );
   await assert.rejects(check(200, [{ text: "not JSON" }]));
 });
-async function disputedGame(referee: Referee) {
+async function disputedGame(referee: Referee, answer = "In a place") {
   const server = await launch(
     0,
     false,
@@ -279,7 +279,7 @@ async function disputedGame(referee: Referee) {
   await game.act(0, "submit", { i: 44, l: "A", path: [44] });
   await game.act(1, "submit", { i: 45, l: "T", path: [44, 45] });
   await game.act(0, "challenge");
-  await game.act(1, "explain", { answer: "In a place" });
+  await game.act(1, "explain", { answer });
   return {
     ...game,
     close() {
@@ -331,14 +331,14 @@ for (const verdict of ["correct", "incorrect"] as const)
     await act(1, "pass");
     assert.deepEqual(
       s[0].recap.map((c: any) => c.word),
-      ["AT"],
+      ["A", "AT"],
     );
     assert.deepEqual(
       s[1].recap.map((c: any) => c.word),
-      ["A"],
+      ["A", "AT"],
     );
-    assert(!JSON.stringify(events[1]).includes("particular place"));
-    assert(!JSON.stringify(events[0]).includes("One unspecified thing"));
+    assert(JSON.stringify(s[1].recap).includes("particular place"));
+    assert(JSON.stringify(s[0].recap).includes("One unspecified thing"));
   });
 for (const outcome of ["uncertain", "unavailable"])
   test("Lex advances without a penalty when " + outcome, async (t) => {
@@ -1058,7 +1058,7 @@ test("CAN uses both matching Hindi senses without network access", async () => {
     ["सकना", "धातु का डिब्बा"],
   );
 });
-test("validation gives a specific reason and usable base form", async (t) => {
+test("validation explains the rule without suggesting moves", async (t) => {
   const server = await launch(0, true);
   t.after(server.close);
   const { act, errors, close } = await pair(server, ["en", "en"], 0);
@@ -1067,11 +1067,13 @@ test("validation gives a specific reason and usable base form", async (t) => {
   await act(1, "place", { i: 0, l: "C" });
   await act(0, "place", { i: 2, l: "T" });
   await act(1, "submit", { i: 3, l: "S", path: [0, 1, 2, 3] }, true);
-  assert.match(errors.at(-1)!, /plural.*CAT/);
+  assert.match(errors.at(-1)!, /plural/);
+  assert.doesNotMatch(errors.at(-1)!, /\bCAT\b/);
   await act(1, "place", { i: 11, l: "R" });
   await act(0, "place", { i: 12, l: "A" });
   await act(1, "submit", { i: 13, l: "N", path: [11, 12, 13] }, true);
-  assert.match(errors.at(-1)!, /base verb RUN/);
+  assert.match(errors.at(-1)!, /base verb/);
+  assert.doesNotMatch(errors.at(-1)!, /\bRUN\b/);
   await act(1, "submit", { i: 13, l: "Q", path: [12, 13] }, true);
   assert.match(errors.at(-1)!, /Unknown word|dictionary headword/);
 });
@@ -1129,7 +1131,14 @@ for (const reason of [
   "repeated",
 ] as const)
   test("a failed defense stays private and records " + reason, async (t) => {
-    const game = await disputedGame(async () => reason);
+    const game = await disputedGame(
+      async () => reason,
+      reason === "example_only"
+        ? "Look at that"
+        : reason === "repeated"
+          ? "AT"
+          : "In a place",
+    );
     t.after(game.close);
     await until(() => game.s.every((x) => x.g.phase === "turn"));
     assert.equal(game.s[0].g.history[1].reason, reason);
@@ -1200,10 +1209,86 @@ test("only the reviewer can request Gemini Hindi and all senses share one call",
   assert.equal(calls, 1);
   assert.deepEqual(
     s[0].recap.map((c: any) => c.word),
-    ["AT"],
+    ["A", "AT"],
   );
   assert.deepEqual(
     s[1].recap.map((c: any) => c.word),
-    ["A"],
+    ["A", "AT"],
   );
 });
+
+test("nickname and language errors identify their field", async (t) => {
+  const server = await launch();
+  const client = io(server.url, { forceNew: true });
+  t.after(() => {
+    client.disconnect();
+    server.close();
+  });
+  for (const [name, lang, expected] of [
+    ["1234567890123456789", "en", "16 characters"],
+    ["  ", "hi", "visible character"],
+    ["Rishi", "xx", "word meanings"],
+  ]) {
+    const msg = await new Promise<string>((resolve) => {
+      client.once("problem", resolve);
+      client.emit("enter", { name, lang, create: true });
+    });
+    assert(msg.includes(expected));
+  }
+});
+
+test("a stranger cannot resume by seat number, code and nickname", async (t) => {
+  const server = await launch();
+  const game = await pair(server);
+  const client = io(server.url, { forceNew: true });
+  t.after(() => {
+    client.disconnect();
+    game.close();
+    server.close();
+  });
+  game.clients[1].disconnect();
+  await until(() => !game.s[0].online[1]);
+  const msg = await new Promise<string>((resolve) => {
+    client.once("problem", resolve);
+    client.emit("enter", {
+      code: game.s[0].code,
+      resume: 1,
+      name: "P1",
+      lang: "hi",
+    });
+  });
+  assert.equal(msg, "Seat expired");
+  assert(!game.s[0].online[1]);
+  await game.enter(1);
+  assert.equal(game.s[1].me, 1);
+});
+
+for (const [answer, decision, reason] of [
+  ["An elephant is a large mammal.", "example_only", "wrong_meaning"],
+  ["A cat sleeps.", "repeated", "wrong_meaning"],
+  ["At that place", "example_only", "example_only"],
+  ["Indicates a location or time", "correct", undefined],
+  ["Kisi jagah ya samay par", "correct", undefined],
+  ["Somewhere, maybe", "uncertain", undefined],
+] as const)
+  test("Lex fixture for AT: " + answer, async (t) => {
+    const game = await disputedGame(async (word, input) => {
+      assert.equal(word, "AT");
+      assert.equal(input, answer);
+      return decision;
+    }, answer);
+    t.after(game.close);
+    await until(() => game.s.every((v) => v.g.history.length === 2));
+    for (const v of game.s) {
+      assert.equal(v.g.history[1].reason, reason);
+      assert.deepEqual(
+        v.g.scores,
+        decision === "correct"
+          ? [0, 2]
+          : decision === "uncertain"
+            ? [1, 0]
+            : [1, -1],
+      );
+    }
+    assert(!JSON.stringify(game.events).includes(answer));
+  });

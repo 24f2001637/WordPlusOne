@@ -80,12 +80,10 @@ test("100 seeded two-client matches with a deterministic dictionary", async (t) 
           assert.equal(seats[1 - a.g.active].card?.word, a.g.word);
         }
         if (a.g.phase === "finished")
-          for (const [seat, state] of [a, b].entries())
+          for (const state of [a, b])
             assert.deepEqual(
               state.recap?.map((c) => c.word),
-              a.g.history
-                .filter((h) => h.word && h.p !== seat)
-                .map((h) => h.word),
+              a.g.history.filter((h) => h.word).map((h) => h.word),
             );
         return a.g;
       }

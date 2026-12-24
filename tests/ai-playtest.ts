@@ -142,7 +142,7 @@ try {
         correct ? "0 failed defenses" : "1 failed defense",
       ]);
       await p.getByText(/Both players passed/).waitFor();
-      const own = p === a;
+
       // Locate CAN regardless of how the recap sorts a negative-scoring play.
       for (
         let i = 0;
@@ -152,7 +152,7 @@ try {
       )
         await click(p, "Next word");
       assert.match(await p.locator(".recapNav strong").innerText(), /CAN/);
-      assert.equal(await p.locator(".recap .meaning").count(), own ? 0 : 2);
+      assert.equal(await p.locator(".recap .meaning").count(), 2);
       assert.equal(
         await p.locator(".recap .correction").count(),
         correct ? 0 : 1,
