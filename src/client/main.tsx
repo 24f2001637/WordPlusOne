@@ -335,6 +335,17 @@ function Meaning({ card, lang }: { card: Card; lang: string }) {
 }
 function Practice() {
   const [step, setStep] = useState(0);
+  const drag = useRef(false);
+  function swipe(e: React.PointerEvent) {
+    if (!drag.current) return;
+    const hit = (
+      document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null
+    )?.dataset.practice;
+    if (hit === "1") {
+      drag.current = false;
+      setStep(4);
+    }
+  }
   return (
     <div className="lesson practice">
       <div aria-live="polite">
@@ -342,19 +353,42 @@ function Practice() {
           [
             "Tap the empty square.",
             "Choose T.",
-            "Tap A to start the word.",
+            "Tap or swipe A to T.",
             "Tap T to finish.",
             "Play AT for 2 points.",
             "AT +2 · One point per letter!",
           ][step]
         }
       </div>
-      <div>
-        <button className="p0" disabled={step !== 2} onClick={() => setStep(3)}>
+      <div
+        onPointerMove={swipe}
+        onPointerUp={(e) => {
+          swipe(e);
+          drag.current = false;
+        }}
+        onPointerCancel={() => (drag.current = false)}
+      >
+        <button
+          data-practice="0"
+          className="p0"
+          aria-pressed={step === 3 || step === 4}
+          disabled={step !== 2}
+          onPointerDown={(e) => {
+            if (step !== 2) return;
+            drag.current = true;
+            e.currentTarget.parentElement?.setPointerCapture(e.pointerId);
+            setStep(3);
+          }}
+          onClick={(e) => {
+            if (!e.detail && step === 2) setStep(3);
+          }}
+        >
           A
         </button>
         <button
+          data-practice="1"
           aria-label={step < 2 ? "Empty square" : "End at T"}
+          aria-pressed={step === 4}
           className={step >= 2 ? "p1" : "empty"}
           disabled={step !== 0 && step !== 3}
           onClick={() => setStep(step === 0 ? 1 : 4)}
