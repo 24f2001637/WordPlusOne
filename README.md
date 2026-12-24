@@ -1,0 +1,92 @@
+# Word+1
+
+**Add a letter. Claim a word. Outscore your opponent.**
+
+Word+1 is a fast, head-to-head two-player word game built for the web. Both players share a single board, take turns extending sequences one letter at a time, and challenge each other's definitions in real time.
+
+![Word+1 gameplay showing the shared board, scores, and turn timer](docs/gameplay.png)
+
+## Features
+
+- **Real-time 1v1 matches** — Create a room, share a link or 6-character code, and play with synced board state and turn timers over Socket.IO.
+- **Full English dictionary** — Backed by Princeton WordNet 3.1 with lemma and part-of-speech filtering.
+- **Bilingual definitions** — Supports English and Hindi definitions (via self-hosted LibreTranslate or a reviewer-requested Gemini translation, cached for one hour). English review actions stay available during translation. Matching bilingual entries are served locally.
+- **Private challenges & scoring** — Only the opponent receives the dictionary definition, including in the final recap. Accept awards the word length without contacting Lex.
+- **Lex, the AI referee** — When enabled, Lex checks the submitted answer privately. A correct answer shows just the verdict and score changes. An incorrect answer also shows the reason. No second AI request is made to explain a verdict.
+- **Reconnect & mobile support** — Refreshing or briefly dropping a connection preserves your seat, board state, and draft. Supports touch drag, tap-to-select, and full keyboard controls.
+
+## How to Play
+
+Create a match and share the invite link with a friend. The default is a 5 × 5 board with 60 seconds per turn. You can also choose a 7 × 7 or 10 × 10 board, a 30-second timer or unlimited turns.
+
+1. **Open** with **A** or **I** for 1 point.
+2. **Build** on subsequent turns by adding one new letter to the board, or claiming an unused word already on the board.
+3. **Select** both endpoints, even for a two-letter word, by tapping or swiping over the exact letters you want to score (right or down). Each letter is worth **+1 point**.
+   - *Example:* `A` → `AN` (2) → `CAN` (3) → `SCAN` (4).
+4. **Challenge or accept** — If challenged, explain one established meaning. Lex accepts synonyms, translations and examples that make the meaning clear in English, Hindi or Hinglish. Repeating the word or naming a related object is insufficient. Blank entries and detected instructions to Lex must be edited before judging.
+   - Correct explanation: maker earns the word length, challenger loses **1**.
+   - Incorrect explanation: maker loses **1**.
+   - In AI matches, Lex scores the explanation automatically. If the service is unavailable or the verdict is uncertain, the tile stays, the word is used, and the next turn starts with no score change. With AI disabled, the challenger judges the answer.
+5. **End game** — Two consecutive passes or a full board end the match. Rematches alternate who goes first.
+
+In timed games the opening definition is optional. Select the book beside the opening move for a single reading pause of up to 15 seconds. Closing the sheet resumes the remaining turn time immediately. Reloading cannot renew this pause. A timeout counts as a pass.
+
+Keep the match tab open to retain your seat. During a review, the waiting player can end the match without a winner after 90 seconds without a decision. If the other player disconnects while the clock is paused or unlimited, the option becomes available after 30 seconds offline. Ending this way discards the pending move and preserves completed turns.
+
+## AI usage
+
+Lex evaluates the word and the player’s explanation using the AI model’s knowledge of English. The referee receives no dictionary entries or translations. The dictionary validates plays and provides the opponent’s private word review. A server process can reuse up to 512 previous AI decisions for identical word and answer pairs. It stores a digest and verdict. A new explanation needs one referee request. Timeouts and uncertain results do not award points.
+
+Built-in Hindi definitions and configured LibreTranslate translations load automatically. When only Gemini is available, the reviewer can request Hindi for the current word. All missing meanings are translated together. The game does not request translations when the match ends.
+
+## Architecture
+
+| Layer | Tech |
+| --- | --- |
+| Frontend | React 19, TypeScript, Vite |
+| Server | Node.js 24+, Express 5, Socket.IO |
+| Dictionary | Princeton WordNet 3.1 (`wordnet-db`), `wink-lemmatizer`, `wink-lexicon` |
+| AI Referee & Translation | Google Gemini API (default), OpenAI API, or LibreTranslate |
+
+```
+src/
+├── client/   # Board UI, controls, modals, styles
+├── server/   # Socket.IO match server, dictionary lookup, AI referee
+└── shared/   # Shared board & scoring rules
+```
+
+## Deployment
+
+Word+1 runs as a single always-on Node.js process with WebSocket support (`/socket.io/`) and a `/healthz` health check endpoint. Active matches live in memory.
+
+### Deploy on Render
+
+This repository includes a [`render.yaml`](render.yaml) blueprint configured for Render's free tier:
+
+1. Connect this repository in **Render → New → Blueprint**.
+2. Enter your `GEMINI_API_KEY` when prompted.
+3. Apply to build and launch with HTTPS and WebSockets enabled.
+
+> **Note:** On Render's free tier, the service sleeps after 15 minutes of inactivity, which clears any in-progress matches.
+
+### Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `NODE_ENV` | — | Set to `production` when hosted |
+| `PORT` | `3000` | Server port (provided automatically by hosts) |
+| `VITE_TITLE` | `Word+1` | Optional custom page title (build-time, public) |
+| `DICTIONARY` | `demo` | `live` for full WordNet dictionary, `demo` for sample set |
+| `AI_REFEREE` | `off` | Set to `on` to enable automatic judging by Lex |
+| `AI_PROVIDER` | Auto | `gemini` or `openai` |
+| `GEMINI_API_KEY` | — | Server-side key for Gemini referee and Hindi translation fallback |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model ID |
+| `OPENAI_API_KEY` | — | Server-side key if using `AI_PROVIDER=openai` |
+| `OPENAI_MODEL` | `gpt-4.1-mini` | OpenAI model ID |
+| `AI_DAILY_LIMIT` | `100` | Rolling 24-hour referee request cap across all matches (plus 10/min limit). Gemini translation requests are separate. |
+| `TRANSLATE_URL` | — | Optional self-hosted LibreTranslate `/translate` endpoint |
+| `TRANSLATE_KEY` | — | Optional API key for LibreTranslate |
+
+## License
+
+Dictionary data is sourced from Princeton WordNet 3.1 and subject to [`docs/WORDNET-LICENSE.txt`](docs/WORDNET-LICENSE.txt).
