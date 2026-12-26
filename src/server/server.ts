@@ -25,6 +25,7 @@ import {
 import {
   configuredProvider,
   configuredReferee,
+  ReviewBlocked,
   validateExplanation,
   type Referee,
 } from "./referee.ts";
@@ -88,6 +89,7 @@ type Seat = {
   name: string;
   lang: string;
   tokenHash: string;
+  draftKey?: string;
   offlineSince?: number;
   socket?: Socket;
 };
@@ -104,6 +106,9 @@ type Room = {
   last: number;
   phaseSince: number;
   reading?: boolean;
+  retrying?: boolean;
+  pausedAt?: number;
+  forfeitAt?: number;
 };
 const fingerprint = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -187,6 +192,7 @@ export async function launch(
     ["start", []],
     ["retry", []],
     ["requestHindi", []],
+    ["recapHindi", ["word"]],
     ["resume", []],
     ["openingStatus", ["reading"]],
     ["readOpening", []],
@@ -233,7 +239,14 @@ export async function launch(
       JSON.stringify({
         seats: seats.map(({ socket, ...seat }) => seat),
         rev,
-        g: { ...g, answer: "" },
+        g: {
+          ...g,
+          answer: "",
+          ...shiftClocks(
+            g,
+            r.pausedAt === undefined ? 0 : clock() - r.pausedAt,
+          ),
+        },
         book,
         local,
         last,
@@ -277,6 +290,10 @@ export async function launch(
           offlineSince: s.offlineSince ?? now,
         })),
         ids: new Set(),
+        pausedAt:
+          g.competitive && !["finished", "lobby"].includes(g.phase)
+            ? now
+            : undefined,
         failed: new Set(saved.failed),
         loading: new Set(),
       };
@@ -291,12 +308,55 @@ export async function launch(
         if (rooms.size) store.heartbeat(clock());
       }, 5000)
     : undefined;
+  function shiftClocks(g: Game, ms: number) {
+    return {
+      deadline: g.deadline ? g.deadline + ms : 0,
+      readingUntil: g.readingUntil ? g.readingUntil + ms : 0,
+    };
+  }
+  function presence(r: Room, now: number) {
+    const g = r.g;
+    if (!g.competitive || ["finished", "lobby"].includes(g.phase)) return;
+    const online = r.seats.filter((s) => s.socket).length;
+    if (online < 2) {
+      r.pausedAt ??= now;
+      r.forfeitAt = online === 1 ? now + 90000 : undefined;
+    } else if (r.pausedAt !== undefined) {
+      const ms = now - r.pausedAt;
+      Object.assign(g, shiftClocks(g, ms));
+      r.phaseSince += ms;
+      r.pausedAt = undefined;
+      r.forfeitAt = undefined;
+    }
+  }
+  function endMatch(r: Room, now: number, winner: number | null) {
+    const g = r.g;
+    const board = [...g.board];
+    if (g.pendingTile) board[g.pendingTile.i] = null;
+    update(r, {
+      ...g,
+      phase: "finished",
+      abandoned: winner === null,
+      forfeited: winner !== null,
+      winner,
+      board,
+      used: g.word ? g.used.slice(0, -1) : g.used,
+      word: "",
+      answer: "",
+      selection: [],
+      pendingTile: null,
+      remaining: 0,
+      deadline: 0,
+      readingUntil: 0,
+    });
+  }
   // The waiting player may close an abandoned game without awarding points.
   function endAvailableAt(r: Room, p: number) {
     const { g } = r;
     if (
       ["finished", "lobby", "checking", "refereeing"].includes(g.phase) ||
       g.deadline ||
+      r.pausedAt !== undefined ||
       g.readingUntil
     )
       return 0;
@@ -349,6 +409,12 @@ export async function launch(
         // AI answers go only to the referee, including during reconnects.
         g: g.phase === "refereeing" ? { ...g, answer: "" } : g,
         ai: !!referee,
+        retrying: r.retrying,
+        forfeitAt: r.forfeitAt,
+        draftKey:
+          g.phase === "explain" && p === g.active
+            ? (r.seats[p].draftKey ??= randomBytes(32).toString("hex"))
+            : undefined,
         aiProvider,
         rev: r.rev,
         code: r.code,
@@ -380,8 +446,10 @@ export async function launch(
                         r.local[1 - p][word] ??
                         recapSenses(word, r.book[word]))
                       : r.book[word],
-                  loading: r.loading.has(p + word),
-                  failed: r.failed.has(p + word),
+                  loading:
+                    r.loading.has(p + word) || r.loading.has(1 - p + word),
+                  requestHindi: lang === "hi",
+                  failed: r.failed.has(p + word) || r.failed.has(1 - p + word),
                 }))
             : undefined,
       });
@@ -442,6 +510,16 @@ export async function launch(
       r.phaseSince = clock();
     if (g.history.length !== r.g.history.length || g.phase !== "turn")
       r.reading = false;
+    if (g.phase === "explain")
+      r.seats[g.active].draftKey ??= randomBytes(32).toString("hex");
+    if (g.phase === "finished") {
+      r.pausedAt = undefined;
+      r.forfeitAt = undefined;
+    } else if (
+      r.pausedAt !== undefined &&
+      (g.phase !== r.g.phase || g.deadline !== r.g.deadline)
+    )
+      r.pausedAt = clock();
     r.g = g;
     r.rev++;
     r.last = clock();
@@ -450,6 +528,21 @@ export async function launch(
   }
   function expire(r: Room, now: number) {
     const g = r.g;
+    if (r.pausedAt !== undefined) {
+      if (
+        r.forfeitAt &&
+        now >= r.forfeitAt &&
+        r.seats.filter((s) => !!s.socket).length === 1
+      ) {
+        endMatch(
+          r,
+          now,
+          r.seats.findIndex((s) => s.socket),
+        );
+        return true;
+      }
+      return false;
+    }
     if (g.readingUntil && now >= g.readingUntil) {
       update(r, {
         ...g,
@@ -588,7 +681,7 @@ export async function launch(
             : r.seats.findIndex(
                 (s, i) => i === a.resume && !!device && s.browser === device,
               );
-          ensure(p >= 0, "Seat expired");
+          ensure(p >= 0 && (a.me === undefined || a.me === p), "Seat expired");
           ensure(!r.seats[p].socket, "This seat is open in another tab.");
         } else {
           ensure(
@@ -622,6 +715,7 @@ export async function launch(
               a.starter === 2 ? randomInt(2) : a.starter,
               0,
             );
+            g.competitive = a.competitive === true;
             g.phase = "lobby";
             g.deadline = 0;
             r = {
@@ -649,15 +743,18 @@ export async function launch(
               name: a.name.trim(),
               lang: a.lang,
               tokenHash,
+              draftKey: randomBytes(32).toString("hex"),
               browser: device,
             }) - 1;
           r.rev++;
         }
+        if (r.pausedAt !== undefined) expire(r, clock());
         room = r;
         r.seats[p].offlineSince = undefined;
         r.seats[p].socket = socket;
         r.seats[p].tokenHash = tokenHash;
-        socket.emit("seat", { code: r.code, token });
+        presence(r, clock());
+        socket.emit("seat", { code: r.code, token, me: p });
         if (!expire(r, clock())) send(r);
       } catch (e) {
         error(e);
@@ -680,13 +777,22 @@ export async function launch(
       }
       ack(true);
     });
-    socket.on("disconnect", () => {
-      if (room && room.seats[p].socket === socket) {
-        room.seats[p].socket = undefined;
-        room.last = clock();
-        room.seats[p].offlineSince = room.last;
-        send(room);
-      }
+    function detach() {
+      if (!room || room.seats[p]?.socket !== socket) return;
+      const r = room;
+      room = undefined;
+      r.seats[p].socket = undefined;
+      r.last = clock();
+      r.seats[p].offlineSince = r.last;
+      presence(r, r.last);
+      send(r);
+    }
+    socket.on("disconnect", detach);
+    socket.on("stepAway", (ack) => {
+      if (typeof ack !== "function" || !room || room.g.phase === "lobby")
+        return;
+      detach();
+      ack();
     });
     socket.on("move", async (a) => {
       try {
@@ -724,6 +830,33 @@ export async function launch(
         }
         const g = r.g,
           t = a.type;
+        ensure(
+          r.pausedAt === undefined,
+          "Match paused while your opponent reconnects.",
+        );
+        if (t === "recapHindi") {
+          const w = a.word;
+          ensure(
+            g.phase === "finished" &&
+              r.seats[p].lang === "hi" &&
+              typeof w === "string" &&
+              !!w &&
+              g.history.some((h) => h.word === w),
+            "Choose a word in the final recap.",
+          );
+          if (
+            r.local[0][w] ||
+            r.local[1][w] ||
+            r.loading.has("0" + w) ||
+            r.loading.has("1" + w) ||
+            recapSenses(w, r.book[w]).every((s) => s.local)
+          )
+            return send(r);
+          r.failed.delete("0" + w);
+          r.failed.delete("1" + w);
+          localize(r, p, w, true);
+          return send(r);
+        }
         if (t === "openingStatus") {
           ensure(
             !g.seconds &&
@@ -769,20 +902,7 @@ export async function launch(
         if (t === "endIdle") {
           const at = endAvailableAt(r, p);
           ensure(at && now >= at, "Your opponent may still respond.");
-          const board = [...g.board];
-          if (g.pendingTile) board[g.pendingTile.i] = null;
-          return update(r, {
-            ...g,
-            phase: "finished",
-            abandoned: true,
-            board,
-            used: g.word ? g.used.slice(0, -1) : g.used,
-            word: "",
-            answer: "",
-            selection: [],
-            pendingTile: null,
-            remaining: 0,
-          });
+          return endMatch(r, now, null);
         }
         if (t === "start") {
           ensure(
@@ -791,7 +911,10 @@ export async function launch(
               r.seats.length === 2 &&
               r.seats.every((s) => s.socket),
           );
-          return update(r, fresh(g.n, g.seconds, g.starter, now));
+          return update(
+            r,
+            fresh(g.n, g.seconds, g.starter, now, 1, g.competitive),
+          );
         }
         if (g.phase === "finished") {
           ensure(t === "rematch" && !g.votes[p]);
@@ -811,7 +934,14 @@ export async function launch(
           r.failed.clear();
           return update(
             r,
-            fresh(g.n, g.seconds, 1 - g.starter, now, g.round + 1),
+            fresh(
+              g.n,
+              g.seconds,
+              1 - g.starter,
+              now,
+              g.round + 1,
+              g.competitive,
+            ),
           );
         }
         if (referee && g.phase === "explain") {
@@ -819,28 +949,44 @@ export async function launch(
           const pending = { ...review(g, p, a, now), phase: "refereeing" };
           pending.answer = validateExplanation(pending.answer);
           update(r, pending);
-          const controller = new AbortController();
-          checks.add(controller);
-          let timer: ReturnType<typeof setTimeout> | undefined;
           let outcome = "unavailable";
           let reason: Game["history"][number]["reason"];
+          async function judge() {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              const controller = new AbortController();
+              checks.add(controller);
+              const timer = setTimeout(() => controller.abort(), 9500);
+              try {
+                return await Promise.race([
+                  referee!(g.word, pending.answer, controller.signal),
+                  new Promise<never>((_, reject) =>
+                    controller.signal.addEventListener(
+                      "abort",
+                      () => reject(Error("Review canceled")),
+                      { once: true },
+                    ),
+                  ),
+                ]);
+              } catch (err) {
+                if (
+                  attempt ||
+                  closed ||
+                  r!.g !== pending ||
+                  err instanceof ReviewBlocked
+                )
+                  throw err;
+              } finally {
+                clearTimeout(timer);
+                checks.delete(controller);
+              }
+              r!.retrying = true;
+              send(r!);
+              await new Promise((resolve) => setTimeout(resolve, 350));
+              if (closed || r!.g !== pending) throw Error("Review ended");
+            }
+          }
           try {
-            const verdict = await Promise.race([
-              referee(g.word, pending.answer, controller.signal),
-              new Promise<never>((_, reject) =>
-                controller.signal.addEventListener(
-                  "abort",
-                  () => reject(Error("Review canceled")),
-                  { once: true },
-                ),
-              ),
-              new Promise<never>((_, reject) => {
-                timer = setTimeout(() => {
-                  controller.abort();
-                  reject(Error());
-                }, 20000);
-              }),
-            ]);
+            const verdict = await judge();
             if (
               verdict === "incorrect" ||
               verdict === "too_general" ||
@@ -865,8 +1011,7 @@ export async function launch(
             // A failed review must not penalize either player or trap them in review.
             outcome = "unavailable";
           } finally {
-            clearTimeout(timer);
-            checks.delete(controller);
+            r.retrying = false;
           }
           if (closed || r.g !== pending) return;
           const settled = settle(pending, outcome, clock());

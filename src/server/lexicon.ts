@@ -208,7 +208,67 @@ export async function lookup(word: string, live = false): Promise<Result> {
   }
 }
 const cache = new Map<string, { until: number; value: string }>();
+// Match the gloss, not its position. WordNet has multiple unrelated senses.
+const localGlosses = new Map([
+  [
+    "feline mammal usually having thick soft fur and no ability to roar: domestic cats; wildcats",
+    "बिल्ली परिवार का प्राणी, जैसे घरेलू या जंगली बिल्ली।",
+  ],
+  ["an informal term for a youth or man", "युवक या आदमी के लिए अनौपचारिक शब्द।"],
+  [
+    "a spiteful woman gossip",
+    "दूसरों की बुराई करने वाली महिला के लिए अपमानजनक शब्द।",
+  ],
+  [
+    "the leaves of the shrub Catha edulis which are chewed like tobacco or used to make tea; has the effect of a euphoric stimulant",
+    "ख़ात की उत्तेजक पत्तियाँ, जिन्हें चबाया जाता है या जिनकी चाय बनाई जाती है।",
+  ],
+  ["a whip with nine knotted cords", "नौ गाँठदार रस्सियों वाला कोड़ा।"],
+  [
+    "a large tracked vehicle that is propelled by two endless metal belts; frequently used for moving earth in construction and farm work",
+    "धातु की दो पट्टियों पर चलने वाली मिट्टी हटाने की भारी मशीन।",
+  ],
+  [
+    "any of several large cats typically able to roar and living in the wild",
+    "बिल्ली परिवार का बड़ा जंगली जीव जो दहाड़ सकता है।",
+  ],
+  ["beat with a cat-o'-nine-tails", "नौ रस्सियों वाले कोड़े से मारना।"],
+  ["eject the contents of the stomach through the mouth", "उल्टी करना।"],
+  [
+    "charge against a citizen's person or property or activity for the support of government",
+    "सरकार द्वारा व्यक्ति, संपत्ति या गतिविधि पर लगाया गया कर।",
+  ],
+  ["levy a tax on", "कर लगाना।"],
+  [
+    "set or determine the amount of (a payment such as a fine)",
+    "जुर्माने जैसे भुगतान की राशि तय करना।",
+  ],
+  ["use to the limit", "पूरी क्षमता तक इस्तेमाल करना।"],
+  ["make a charge against or accuse", "आरोप लगाना।"],
+  [
+    "an edge tool with a heavy bladed head mounted across a handle",
+    "कुल्हाड़ी, हत्थे पर भारी और धारदार फलक वाला औज़ार।",
+  ],
+  ["chop or split with an ax", "कुल्हाड़ी से काटना या चीरना।"],
+  ["terminate", "समाप्त करना।"],
+  [
+    "singing jazz; the singer substitutes nonsense syllables for the words of the song and tries to sound like a musical instrument",
+    "जैज़ गायन की शैली जिसमें गायक शब्दों की जगह ध्वनियों से वाद्य यंत्र की नकल करता है।",
+  ],
+  [
+    "flee; take to one's heels; cut and run",
+    "जल्दी से भाग जाना या वहाँ से निकल जाना।",
+  ],
+]);
+function translatedGlosses(word: string, senses: Sense[]) {
+  return (
+    ["CAT", "TAX", "AX", "SCAT"].includes(word) &&
+    senses.length > 0 &&
+    senses.every((s) => localGlosses.has(s.en))
+  );
+}
 export function hasHindi(word: string, senses: Sense[]) {
+  if (translatedGlosses(word, senses)) return true;
   return (
     entries[word]?.length === senses.length &&
     senses.every(
@@ -217,6 +277,8 @@ export function hasHindi(word: string, senses: Sense[]) {
   );
 }
 export function recapSenses(word: string, senses: Sense[]) {
+  if (translatedGlosses(word, senses))
+    return senses.map((s) => ({ ...s, local: localGlosses.get(s.en)! }));
   return hasHindi(word, senses) ? entries[word] : senses;
 }
 export async function translate(
@@ -228,7 +290,7 @@ export async function translate(
   reserve?: () => void,
 ) {
   if (lang === "en") return senses;
-  if (lang === "hi" && hasHindi(word, senses)) return entries[word];
+  if (lang === "hi" && hasHindi(word, senses)) return recapSenses(word, senses);
   if (!live) throw Error("Demo language unavailable");
   const url = process.env.TRANSLATE_URL?.trim();
   const geminiKey = !url ? process.env.GEMINI_API_KEY?.trim() : undefined;

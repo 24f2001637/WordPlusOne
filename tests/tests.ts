@@ -118,6 +118,7 @@ async function pair(
   server: Awaited<ReturnType<typeof launch>>,
   langs = ["en", "hi"],
   seconds = 0,
+  competitive = false,
 ) {
   const clients: Socket[] = [],
     seats: any[] = [],
@@ -139,6 +140,7 @@ async function pair(
       "enter",
       seats[p] || {
         create: p === 0,
+        competitive,
         name: "P" + p,
         lang: langs[p],
         n: 10,
@@ -1397,4 +1399,91 @@ test("action burst is bounded and health reports no identifying data", async (t)
   const status = await fetch(server.url + "/healthz");
   assert.deepEqual(await status.json(), { ok: true });
   assert.equal(status.headers.get("x-frame-options"), "DENY");
+});
+
+test("competitive pause preserves time, avoids a forfeit with both offline and awards the connected player after 90s", async (t) => {
+  let now = 100000;
+  const server = await launch(
+    0,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    () => now,
+  );
+  const game = await pair(server, ["en", "en"], 30, true);
+  t.after(() => {
+    game.close();
+    server.close();
+  });
+  const { s, clients, enter, act } = game;
+  assert.equal(s[0].g.competitive, true);
+  now += 5000;
+  clients[1].disconnect();
+  await until(() => s[0].forfeitAt === now + 90000);
+  now += 31000;
+  await act(0, "endIdle", {}, true);
+  await act(0, "pass", {}, true);
+  await enter(1);
+  await until(() => !s[0].forfeitAt);
+  assert.equal(s[1].g.deadline - now, 25000);
+  await act(0, "submit", { i: 0, l: "A" });
+  await act(1, "submit", { i: 1, l: "T", path: [0, 1] });
+  await act(0, "challenge");
+  clients[0].disconnect();
+  await until(() => !!s[1].forfeitAt);
+  clients[1].disconnect();
+  await delay(100);
+  now += 140000;
+  await enter(1);
+  assert.equal(s[1].g.phase, "explain");
+  assert.equal(s[1].forfeitAt, now + 90000);
+  now += 89999;
+  await delay(150);
+  assert.equal(s[1].g.winner, null);
+  now += 1;
+  await until(() => s[1].g.phase === "finished");
+  assert.equal(s[1].g.winner, 1);
+  assert(s[1].g.forfeited);
+  assert.equal(s[1].g.board[1], null);
+  assert.deepEqual(s[1].g.used, ["A"]);
+  assert.deepEqual(s[1].g.scores, [1, 0]);
+  await enter(0);
+  await until(() => s[1].online[0]);
+  await act(0, "rematch");
+  await act(1, "rematch");
+  assert.equal(s[0].g.competitive, true);
+  assert.equal(s[0].g.forfeited, false);
+});
+
+test("WordNet recap translations cover all four reported words without external calls", async () => {
+  for (const w of ["CAT", "TAX", "AX", "SCAT"]) {
+    const { senses } = await lookup(w, true);
+    assert(senses.length > 0);
+    const translated = await translate(w, senses, "hi", true, async () => {
+      throw Error("unexpected external request");
+    });
+    assert(
+      translated.every(
+        (s, i) =>
+          s.en === senses[i].en && /\p{Script=Devanagari}/u.test(s.local!),
+      ),
+    );
+  }
+});
+
+test("Lex retries an outage at most once and skips rejected credentials", async (t) => {
+  for (const status of [503, 401, 429]) {
+    let calls = 0;
+    const judge = apiReferee("mock", async () => {
+      calls++;
+      return new Response("", { status });
+    });
+    const game = await disputedGame(judge);
+    t.after(game.close);
+    await until(() => game.s.every((v) => v.g.history.length === 2));
+    assert.equal(calls, status === 503 ? 2 : 1);
+    assert.equal(game.s[0].g.history[1].outcome, "unavailable");
+    assert.deepEqual(game.s[1].g.scores, [1, 0]);
+  }
 });

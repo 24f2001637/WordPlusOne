@@ -22,6 +22,7 @@ export function fresh(
   starter: number,
   now: number,
   round = 1,
+  competitive = false,
 ) {
   ensure(
     [5, 7, 10].includes(n) &&
@@ -31,6 +32,8 @@ export function fresh(
   );
   return {
     round,
+    competitive,
+    forfeited: false,
     abandoned: false,
     readingUntil: 0,
     openingRead: false,

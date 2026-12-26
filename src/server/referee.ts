@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+export class ReviewBlocked extends Error {}
 export type Provider = "gemini" | "openai";
 const verdicts = [
   "correct",
@@ -122,10 +123,20 @@ export function apiReferee(
       calls.length >= daily ||
       (calls.length >= 10 && calls[calls.length - 10] > now - 60000)
     )
-      throw Error("Review budget reached");
-    reserve?.();
+      throw new ReviewBlocked("Review budget reached");
+    try {
+      reserve?.();
+    } catch {
+      throw new ReviewBlocked("Provider budget unavailable");
+    }
     calls.push(now);
 
+    function checkResponse(response: Response) {
+      if (response.ok) return;
+      if (response.status >= 500 || response.status === 408)
+        throw Error("Temporary referee failure");
+      throw new ReviewBlocked("Provider rejected this request");
+    }
     if (provider === "gemini") {
       const model = encodeURIComponent(
         process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
@@ -160,7 +171,7 @@ export function apiReferee(
           }),
         },
       );
-      if (!response.ok) throw Error("Referee unavailable");
+      checkResponse(response);
       const data = (await response.json()) as {
         candidates?: {
           finishReason?: string;
@@ -217,7 +228,7 @@ export function apiReferee(
         }),
       },
     );
-    if (!response.ok) throw Error("Referee unavailable");
+    checkResponse(response);
     const data = (await response.json()) as {
       choices?: {
         finish_reason: string;
