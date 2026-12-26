@@ -46,7 +46,7 @@ Local reproduction used the pre-change production build from f7ed03e and two ind
 
 ## Balance review
 
-- **Disconnects, high fairness risk.** The existing waiting player can close a stalled match without a winner after 30 seconds offline when no turn deadline is running, or after 90 seconds of unanswered review. Active timers keep running. This protects casual play from network losses but permits a player to avoid a recorded defeat. Preserve Classic. For an opt-in competitive mode, test a visible 90-second reconnect allowance with a cumulative allowance per player, then award a forfeit only if the other player remains connected. Never award a win for a server outage or when both disconnect. A shorter allowance punishes mobile players, a longer one increases waiting. Durable match state and outage detection should precede ranked results.
+- **Disconnects, high fairness risk in Classic.** The existing waiting player can close a stalled match without a winner after 30 seconds offline when no turn deadline is running, or after 90 seconds of unanswered review. Active timers keep running. This protects casual play from network losses but permits a player to avoid a recorded defeat. Preserve Classic. For an opt-in competitive mode, test a visible 90-second reconnect allowance with a cumulative allowance per player, then award a forfeit only if the other player remains connected. Never award a win for a server outage or when both disconnect. A shorter allowance punishes mobile players, a longer one increases waiting. Durable match state and outage detection should precede ranked results.
 - **Zero-point placements, medium balance risk.** Reproduced a 5×5 game with I and 24 placements, finishing 1–0. These plays also help build words and unblock sparse boards. Preserve Classic. Trial a limit of two consecutive placement-only turns per player in a separate mode. On the next turn require a word or a pass, explain the restriction before play and keep passing available. Compare full boards, pass endings and average scores before adopting it.
 
 ## Test readiness pass
@@ -80,7 +80,19 @@ Each run used two independent Socket.IO connections per match, a real local dict
 
 ## Verification
 
-- TypeScript and production build passed. All 56 automated tests passed, including 100 seeded two-client games. The dedicated recovery script is npm run qa:recovery.
+- TypeScript and production build passed. All 59 automated tests passed, including 100 seeded two-client games. The dedicated recovery script is npm run qa:recovery.
 - npm run browser, npm run qa, npm run playtest, npm run playtest:ai and npm run countdown passed. Independent Chrome contexts covered 5×5, 7×7 and 10×10, timed and unlimited play, reconnects, rematches, pass endings, a full board and challenge scoring.
 - Chrome mobile viewports were emulated. Physical phones, Safari, Firefox and live AI judgment quality were not verified. AI provider responses were simulated. The wording changes preserve scoring, word eligibility and turn rules.
 
+## Follow-up verification · recovery, review and fairness
+
+| Issue and severity | Reproduction | Expected | Observed and cause | Fix and verification |
+| --- | --- | --- | --- | --- |
+| Resume · Critical | Play A and B in two tabs of one profile. Step away as B and resume with a stale A ticket in the room record. | B returns without disturbing A. | Room-only lookup could present A’s active ticket and trigger the other-tab warning. | Bind recovery to room and seat, acknowledge departure and authenticate re-entry. Same-profile mobile replay and independent recovery tests passed. |
+| Lex outage · High | Challenge SCAT, submit “to leave quickly or go away” and fail the first lookup. | Recover from a brief outage without scoring twice. | A single failed referee call consumed the word for zero. | Retry transient errors once. Simulated first failure followed by success awarded +4 and deducted 1 from the challenger. Persistent failure and rejected credentials tested. No ruling still leaves the word used and scores unchanged. |
+| Hindi recap · Medium | Finish a bilingual game and inspect CAT, TAX, AX and SCAT. | Both players can retrieve Hindi after play. | Recap only displayed stored senses and lacked a request action. | Added on-demand translation to history and recap with shared results. Local gloss checks passed for all four words. Simulated provider recovery passed across two tabs. |
+| Explanation draft · Medium | Type an AT defense, close the tab and resume. | Restore the pending answer and clear it on submission. | Tab storage ended with the tab. | Encrypt local drafts by seat and challenge with one-hour expiry. Browser replay restored the text and confirmed cleanup after submission. Requires secure context and storage. |
+| Abandonment · High | Leave an unlimited match while behind. | Allow a competitive winner while protecting casual reconnects. | Classic allows a no-winner ending after 30 seconds offline. | Classic unchanged. Optional Competitive pauses play and awards a forfeit after 90 seconds with one connected player. Tests passed at 89 and 90 seconds, with both offline and on timer recovery. Repeated reconnects can still delay play. Evaluate a cumulative allowance before ranked play. |
+| Narrow setup · Low | Open setup on a narrow phone. | Prompt fits the input. | Long nickname placeholder clipped. | Shortened to “Nickname”. Checked mobile setup for horizontal overflow. |
+
+TypeScript and production builds passed. Browser runs included qa:remaining, qa:recovery, qa, browser, playtest and playtest:ai across 5×5, 7×7 and 10×10, timed and unlimited games, full board, passing, scoring, rematch and reconnect. Referee outages and hosted translation responses were simulated. Live provider availability and public deployment were outside this run.

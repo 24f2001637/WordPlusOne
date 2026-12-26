@@ -1,3 +1,4 @@
+import { pruneAnswers, readAnswer, saveAnswer } from "./drafts";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
@@ -86,6 +87,9 @@ type Recovery = {
 };
 type View = {
   reading: boolean;
+  draftKey?: string;
+  retrying?: boolean;
+  forfeitAt?: number;
   endAvailableAt: number;
   ai?: boolean;
   aiProvider?: string;
@@ -102,27 +106,25 @@ type View = {
   offset: number;
 };
 const sign = (n: number) => (n >= 0 ? "+" + n : n);
-// Returning home during play must not discard the only copy of the seat token.
-const savedPrefix = "return-to-";
+type TicketData = { code: string; token: string; me: number };
+let currentSeat: TicketData | undefined;
+const savedPrefix = "wp1-return:";
+const savedKey = (code: string, seat: number) =>
+  savedPrefix + code + "/" + seat;
 function stepAway(v: View) {
-  if (!sessionStorage.seat) return;
+  const seat = currentSeat;
+  if (!seat || seat.code !== v.code || seat.me !== v.me) return;
   sessionStorage.setItem(
-    savedPrefix + v.code,
+    savedKey(v.code, v.me),
     JSON.stringify({
-      me: v.me,
-      seat: sessionStorage.seat,
+      seat,
       draft: sessionStorage.draft,
       opponent: v.names[1 - v.me],
     }),
   );
-  home();
-}
-function rejoin(key: string) {
-  const saved = JSON.parse(sessionStorage.getItem(key)!);
-  sessionStorage.seat = saved.seat;
-  if (saved.draft) sessionStorage.draft = saved.draft;
-  else sessionStorage.removeItem("draft");
-  location.replace("/");
+  // Wait for the server to release this socket before navigating.
+  if (socket.connected) socket.timeout(2500).emit("stepAway", home);
+  else home();
 }
 function ClockNotice({ v }: { v: View }) {
   const [now, tick] = useState(Date.now);
@@ -261,7 +263,9 @@ function HistoryList({
   g,
   names,
   recap,
+  translateWord,
 }: {
+  translateWord: (word: string) => void;
   g: Game;
   names: string[];
   recap?: Card[];
@@ -314,7 +318,11 @@ function HistoryList({
               {card && (
                 <details className="historyDefinition">
                   <summary>Meaning of {word}</summary>
-                  <Meaning card={card} lang="hi" />
+                  <Meaning
+                    card={card}
+                    lang="hi"
+                    translateWord={translateWord}
+                  />
                 </details>
               )}
             </section>
@@ -323,7 +331,15 @@ function HistoryList({
     </div>
   );
 }
-function Meaning({ card, lang }: { card: Card; lang: string }) {
+function Meaning({
+  card,
+  lang,
+  translateWord,
+}: {
+  card: Card;
+  lang: string;
+  translateWord?: (word: string) => void;
+}) {
   const entries = card.senses.map((s, i) => (
     <section className="meaning" key={i}>
       <b>
@@ -346,6 +362,22 @@ function Meaning({ card, lang }: { card: Card; lang: string }) {
   ));
   return (
     <>
+      {translateWord &&
+        card.requestHindi &&
+        !card.senses.every((s) => s.local) && (
+          <div className="translationStatus" role="status">
+            {card.loading ? (
+              "Loading Hindi…"
+            ) : (
+              <>
+                {card.failed && "Hindi unavailable. "}
+                <button onClick={() => translateWord(card.word)}>
+                  {card.failed ? "Retry Hindi" : "Translate to Hindi"}
+                </button>
+              </>
+            )}
+          </div>
+        )}
       {entries[0]}
       {entries.length > 1 && (
         <details key={card.word}>
@@ -582,6 +614,7 @@ function Guide({ close, ai }: { close: () => void; ai?: boolean }) {
 }
 function App() {
   const [matches, recoveries] = useState<Recovery[]>([]);
+  const [competitive, setCompetitive] = useState(false);
   const [copied, setCopied] = useState("");
   useEffect(() => {
     if (!copied) return;
@@ -638,7 +671,8 @@ function App() {
       online(true);
       error(sessionStorage.cancelled || "");
       sessionStorage.removeItem("cancelled");
-      const seat = sessionStorage.seat && JSON.parse(sessionStorage.seat);
+      const seat =
+        currentSeat ?? (sessionStorage.seat && JSON.parse(sessionStorage.seat));
       if (seat && (!invite || invite === seat.code)) {
         online(false);
         socket.emit("enter", seat);
@@ -654,10 +688,12 @@ function App() {
           return;
         }
         if (message === "This seat is open in another tab.") {
-          if (retries++ < 2) {
+          const ticket =
+            currentSeat ??
+            (sessionStorage.seat && JSON.parse(sessionStorage.seat));
+          if (ticket && retries++ < 2) {
             retrySeat = setTimeout(() => {
-              if (socket.connected && sessionStorage.seat)
-                socket.emit("enter", JSON.parse(sessionStorage.seat));
+              if (socket.connected) socket.emit("enter", ticket);
             }, 500);
             return;
           }
@@ -674,10 +710,11 @@ function App() {
           message === "Match expired or server restarted" ||
           message === "Seat expired"
         ) {
-          if (sessionStorage.seat)
-            sessionStorage.removeItem(
-              savedPrefix + JSON.parse(sessionStorage.seat).code,
-            );
+          if (sessionStorage.seat) {
+            const old = JSON.parse(sessionStorage.seat);
+            sessionStorage.removeItem(savedKey(old.code, old.me));
+          }
+          currentSeat = undefined;
           sessionStorage.removeItem("seat");
           sessionStorage.removeItem("draft");
           set(undefined);
@@ -693,9 +730,14 @@ function App() {
     socket.on("seat", (s) => {
       clearTimeout(retrySeat);
       retries = 0;
-      const steppedAway = sessionStorage.getItem(savedPrefix + s.code);
-      if (steppedAway && JSON.parse(steppedAway).seat === JSON.stringify(s))
-        sessionStorage.removeItem(savedPrefix + s.code);
+      currentSeat = s;
+      const key = savedKey(s.code, s.me);
+      const saved = sessionStorage.getItem(key);
+      if (saved) {
+        const { draft } = JSON.parse(saved);
+        if (draft) sessionStorage.draft = draft;
+        sessionStorage.removeItem(key);
+      }
       sessionStorage.seat = JSON.stringify(s);
       if (invite) {
         invite = "";
@@ -703,6 +745,13 @@ function App() {
       }
     });
     socket.on("state", (s: View) => {
+      const seat = s.code + "/" + s.me;
+      pruneAnswers(
+        seat,
+        s.draftKey
+          ? [seat, s.g.round, s.g.history.length, s.g.word].join("/")
+          : undefined,
+      );
       online(true);
       set({ ...s, offset: offset ?? s.now - Date.now() });
     });
@@ -774,9 +823,6 @@ function App() {
   const canName = /[^\p{Cf}\s]/u.test(name);
   function resume(m: Recovery) {
     error("");
-    const key = savedPrefix + m.code;
-    const saved = sessionStorage.getItem(key);
-    if (saved && JSON.parse(saved).me === m.seat) return rejoin(key);
     socket.emit("enter", { code: m.code, resume: m.seat });
   }
   const choices = matches.filter((m) => !page || (!create && m.code === code));
@@ -826,6 +872,12 @@ function App() {
           {g.seconds ? g.seconds + "s per turn" : "No timer"}
         </b>
       </div>
+      {g.competitive && (
+        <small>
+          Competitive · Stay offline for 90 seconds while your opponent is
+          connected and you lose the match.
+        </small>
+      )}
       <span>
         {g.starter === v.me ? "You go first" : "Your opponent goes first"}
       </span>
@@ -1024,6 +1076,7 @@ function App() {
                   const f = new FormData(e.currentTarget);
                   socket.emit("enter", {
                     create,
+                    competitive: f.get("rules") === "competitive",
                     name,
                     code,
                     lang,
@@ -1059,7 +1112,7 @@ function App() {
                     required
                     maxLength={16}
                     value={name}
-                    placeholder="Name shown in the match"
+                    placeholder="Nickname"
                     autoComplete="nickname"
                     onChange={(e) => {
                       error("");
@@ -1087,6 +1140,25 @@ function App() {
                         <option value="0">Unlimited</option>
                       </select>
                     </label>
+                    <label>
+                      Match rules
+                      <select
+                        name="rules"
+                        value={competitive ? "competitive" : "classic"}
+                        onChange={(e) =>
+                          setCompetitive(e.target.value === "competitive")
+                        }
+                      >
+                        <option value="classic">Classic</option>
+                        <option value="competitive">Competitive</option>
+                      </select>
+                    </label>
+                    {competitive && (
+                      <small className="stakes">
+                        Play pauses on disconnect. Stay offline for 90 seconds
+                        while your opponent stays connected and you lose.
+                      </small>
+                    )}
                     <label>
                       Who goes first?
                       <select name="starter">
@@ -1154,13 +1226,19 @@ function App() {
                   .filter(
                     (key) =>
                       key.startsWith(savedPrefix) &&
-                      !matches.some((m) => key === savedPrefix + m.code),
+                      !matches.some((m) => key === savedKey(m.code, m.seat)),
                   )
                   .map((key) => (
                     <button
                       key={key}
                       className="resumeMatch"
-                      onClick={() => rejoin(key)}
+                      onClick={() => {
+                        const { seat } = JSON.parse(
+                          sessionStorage.getItem(key)!,
+                        );
+                        if (key === savedKey(seat.code, seat.me))
+                          socket.emit("enter", seat);
+                      }}
                     >
                       Resume match with{" "}
                       {JSON.parse(sessionStorage.getItem(key)!).opponent}{" "}
@@ -1263,9 +1341,11 @@ function App() {
               <p>
                 Choose Resume match in this browser to return. Keep this tab
                 open to preserve unsent moves.{" "}
-                {v.g.seconds
-                  ? "The turn timer keeps running. During a review, your opponent can end the match if you’re offline for 30 seconds."
-                  : "Your opponent can end the match if you’re offline for 30 seconds."}
+                {v.g.competitive
+                  ? "You forfeit if you stay offline for 90 seconds while your opponent is connected."
+                  : v.g.seconds
+                    ? "The turn timer keeps running. During a review, your opponent can end the match if you’re offline for 30 seconds."
+                    : "Your opponent can end the match if you’re offline for 30 seconds."}
               </p>
               <button className="primary" onClick={() => show("")}>
                 Keep playing
@@ -1294,6 +1374,7 @@ function App() {
             g && (
               <>
                 <HistoryList
+                  translateWord={(word) => move("recapHindi", { word })}
                   recap={v.recap}
                   g={g}
                   names={v.names.map((name, p) => (p === v.me ? "You" : name))}
@@ -1347,9 +1428,22 @@ function Match({
     [path, select] = useState<number[]>(saved.path || []),
     [cursor, focus] = useState(saved.i ?? 0),
     [confirm, ask] = useState(""),
-    [answer, write] = useState<string>(saved.answer || ""),
+    [answer, write] = useState(""),
     [seen, dismiss] = useState<boolean>(!!g.seconds || !!saved.seen),
     [now, time] = useState(Date.now());
+  const answerId = draftKey + "/" + word;
+  const edited = useRef(false);
+  const [draftFailed, setDraftFailed] = useState(false);
+  useEffect(() => {
+    if (!v.draftKey || phase !== "explain") return;
+    let disposed = false;
+    readAnswer(answerId, v.draftKey).then((value) => {
+      if (!disposed && !edited.current && value) write(value);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [answerId, v.draftKey, phase]);
   const [collapsed, collapse] = useState(false);
   const [zoom, magnify] = useState(() => sessionStorage.boardZoom === "on");
   const [rejected, reject] = useState("");
@@ -1378,24 +1472,19 @@ function Match({
         path,
         seen,
       });
-    } else if (mine && phase === "explain") {
-      sessionStorage.draft = JSON.stringify({
-        key: draftKey,
-        answer,
-        path: [],
-      });
     } else sessionStorage.removeItem("draft");
-  }, [draftKey, mine, phase, i, l, path, seen, answer]);
+  }, [draftKey, mine, phase, i, l, path, seen]);
   const remaining = Math.max(
     0,
     Math.ceil((g.deadline ? g.deadline - now - v.offset : g.remaining) / 1000),
   );
   useEffect(() => {
-    if (!g.deadline && !g.readingUntil && !v.endAvailableAt) return;
+    if (!g.deadline && !g.readingUntil && !v.forfeitAt && !v.endAvailableAt)
+      return;
     time(Date.now());
     const id = setInterval(() => time(Date.now()), 250);
     return () => clearInterval(id);
-  }, [g.deadline, g.readingUntil, v.endAvailableAt]);
+  }, [g.deadline, g.readingUntil, v.forfeitAt, v.endAvailableAt]);
   useEffect(() => {
     if (ready && g.seconds && remaining === 5) feedback("warn");
   }, [remaining, ready]);
@@ -1470,7 +1559,8 @@ function Match({
       move("submit", { ...(l ? { i, l } : {}), path: open ? [i] : path });
     }
   }
-  const blocked = modal || confirm || (card && !seen) || !ready;
+  const blocked =
+    modal || confirm || !!v.forfeitAt || (card && !seen) || !ready;
   useEffect(() => {
     function press(e: KeyboardEvent) {
       if (blocked || e.ctrlKey || e.metaKey || e.altKey || e.isComposing)
@@ -1526,6 +1616,9 @@ function Match({
         ? null
         : Number(g.scores[1] > g.scores[0])
       : g.winner;
+  const grace = v.forfeitAt
+    ? Math.max(0, Math.ceil((v.forfeitAt - now - v.offset) / 1000))
+    : 0;
   const result = g.abandoned
     ? "Match ended"
     : winner === null
@@ -1554,7 +1647,9 @@ function Match({
   const pendingAI = phase === "refereeing";
   const refereePanel = pendingAI && (
     <div className="stakes checkingAI" role="status">
-      Lex is checking the explanation for {word}…
+      {v.retrying
+        ? "Lex couldn’t connect. Retrying once…"
+        : "Lex is checking the explanation for " + word + "…"}
     </div>
   );
   function closeReading() {
@@ -1772,23 +1867,29 @@ function Match({
           <>
             <Crown />
             {g.history.length} {g.history.length === 1 ? "turn" : "turns"} ·{" "}
-            {g.abandoned
-              ? "No winner"
-              : g.passes === 2
-                ? g.history.slice(-2).every((h) => h.outcome === "pass")
-                  ? "Both players passed"
-                  : g.history
-                      .slice(-2)
-                      .map((h) =>
-                        h.outcome === "timeout"
-                          ? h.p === me
-                            ? "You timed out"
-                            : "Opponent timed out"
-                          : "Pass",
-                      )
-                      .join(" · ")
-                : "Board full"}
+            {g.forfeited
+              ? winner === me
+                ? "Opponent forfeited"
+                : "You forfeited"
+              : g.abandoned
+                ? "No winner"
+                : g.passes === 2
+                  ? g.history.slice(-2).every((h) => h.outcome === "pass")
+                    ? "Both players passed"
+                    : g.history
+                        .slice(-2)
+                        .map((h) =>
+                          h.outcome === "timeout"
+                            ? h.p === me
+                              ? "You timed out"
+                              : "Opponent timed out"
+                            : "Pass",
+                        )
+                        .join(" · ")
+                  : "Board full"}
           </>
+        ) : v.forfeitAt ? (
+          <span>Opponent offline · Forfeit in {grace}s</span>
         ) : !v.online[1 - me] ? (
           <span>
             Opponent offline ·{" "}
@@ -1886,6 +1987,8 @@ function Match({
             {!g.abandoned && <Trophy />}
             {result}
           </>
+        ) : v.forfeitAt ? (
+          "Match paused"
         ) : g.readingUntil ? (
           "Opening word · Timer paused"
         ) : checking ? (
@@ -2152,7 +2255,13 @@ function Match({
                   {correction(highlight) && (
                     <p className="correction">{correction(highlight)}</p>
                   )}
-                  {recapCard && <Meaning card={recapCard} lang={lang} />}
+                  {recapCard && (
+                    <Meaning
+                      card={recapCard}
+                      lang={lang}
+                      translateWord={(word) => move("recapHindi", { word })}
+                    />
+                  )}
                 </div>
               </>
             ) : (
@@ -2311,13 +2420,24 @@ function Match({
                       </>
                     )}
                   </span>
+                  <small className="stakes">
+                    {draftFailed
+                      ? "Keep this tab open. The draft could not be saved on this device."
+                      : "Unsent drafts stay on this device for up to one hour."}
+                  </small>
                   <textarea
                     autoFocus
                     maxLength={500}
                     value={answer}
                     onChange={(e) => {
                       if (err) clearError();
-                      write(e.target.value);
+                      const text = e.target.value;
+                      edited.current = true;
+                      write(text);
+                      if (v.draftKey)
+                        saveAnswer(answerId, v.draftKey, text).catch(() =>
+                          setDraftFailed(true),
+                        );
                     }}
                   />
                 </label>
@@ -2375,7 +2495,17 @@ function Match({
           </>
         )}
       </article>
-      {confirm && (
+      {v.forfeitAt && !modal && (
+        <Modal>
+          <h2>Opponent disconnected</h2>
+          <p>
+            Play is paused. If your opponent stays offline for another {grace}s,
+            you win by forfeit.
+          </p>
+          <button onClick={() => show("Settings")}>Settings</button>
+        </Modal>
+      )}
+      {!v.forfeitAt && confirm && (
         <Modal close={() => ask("")}>
           {!!g.deadline && <ClockNotice v={v} />}
           <h2>
@@ -2413,7 +2543,7 @@ function Match({
           <button onClick={() => ask("")}>Cancel</button>
         </Modal>
       )}
-      {review && compact && !modal && !confirm && (
+      {review && compact && !modal && !confirm && !v.forfeitAt && (
         <Modal close={turn ? closeReading : undefined}>{review}</Modal>
       )}
     </div>
